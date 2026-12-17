@@ -44,6 +44,11 @@ double response(const Bands &bands, double freq, double sampleRate = DisplayRate
 // rounded the way the window shows it: up to the next half decibel.
 double autoPreamp(const Bands &left, const Bands &right);
 
+// The flat gain in dB that matches the K-weighted loudness of the equalized
+// curve (with preampDb applied) on a program spectrum, used as the initial
+// fallback for loudness-matched bypass before live audio is measured.
+double bypassGain(const Bands &left, const Bands &right, double preampDb);
+
 // Bass, mid and treble: weighted averages over the bands, and the shift that
 // moves one of them to a new value.
 double macro(const Bands &bands, int which);

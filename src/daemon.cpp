@@ -176,6 +176,7 @@ void Daemon::load() {
     m_preset = o.value("preset").toString("Flat");
     m_dirty = o.value("dirty").toBool(false);
     m_bypass = o.value("bypass").toBool(false);
+    m_bypassMatch = o.value("bypassMatch").toBool(false);
 
     for (const auto &v : o.value("presets").toArray()) {
         const QJsonObject p = v.toObject();
@@ -229,6 +230,7 @@ void Daemon::save() {
     o.insert("preset", m_preset);
     o.insert("dirty", m_dirty);
     o.insert("bypass", m_bypass);
+    o.insert("bypassMatch", m_bypassMatch);
     QJsonArray presets;
     for (const Preset &p : std::as_const(m_presets))
         presets.append(QJsonObject{{"name", p.name}, {"kind", p.kind}, {"L", eq::toJson(p.left)}, {"R", eq::toJson(p.right)}});
@@ -282,8 +284,10 @@ void Daemon::changed(bool dsp) {
 void Daemon::pushDsp() {
     const double rate = m_engine.sampleRate() > 0 ? m_engine.sampleRate() : 48000;
     const eq::Bands &right = m_link ? m_left : m_right;
-    m_processor.post(dsp::makeParams(rate, !m_bypass, m_left, right, eq::autoPreamp(m_left, right), m_width / 100, m_room,
-                                     m_balance));
+    const double preamp = eq::autoPreamp(m_left, right);
+    const double bypassGain = m_bypassMatch ? eq::bypassGain(m_left, right, preamp) : 0.0;
+    m_processor.post(dsp::makeParams(rate, !m_bypass, m_left, right, preamp, m_width / 100, m_room,
+                                     m_balance, m_bypassMatch, bypassGain));
 }
 
 void Daemon::rebuildChain() {
@@ -833,6 +837,7 @@ QJsonObject Daemon::state() const {
         {"preset", m_preset},
         {"dirty", m_dirty},
         {"bypass", m_bypass},
+        {"bypassMatch", m_bypassMatch},
         {"link", m_link},
         {"channel", m_channel},
         {"bands", QJsonObject{{"L", eq::toJson(m_left)}, {"R", eq::toJson(right)}}},
@@ -1069,6 +1074,11 @@ QJsonObject Daemon::handle(const QJsonObject &m) {
         m_bypass = m.contains("on") ? m.value("on").toBool() : !m_bypass;
         changed();
         return ok({{"bypass", m_bypass}});
+    }
+    if (cmd == "setBypassMatch") {
+        m_bypassMatch = m.contains("on") ? m.value("on").toBool() : !m_bypassMatch;
+        changed();
+        return ok({{"bypassMatch", m_bypassMatch}});
     }
     if (cmd == "setOutput" || cmd == "nextOutput") {
         const QVector<Output> list = outputs();

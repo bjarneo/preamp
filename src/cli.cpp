@@ -414,6 +414,7 @@ void printHelp() {
         "\n"
         "Equalizer:\n"
         "  preamp bypass [on|off]              switch the equalizer off and on\n"
+        "  preamp bypass --match [on|off]      match loudness while bypassed\n"
         "  preamp bands                        list the ten bands\n"
         "  preamp band N [--freq HZ] [--gain DB] [--q Q] [--type peak|lowshelf|highshelf]\n"
         "  preamp tone [--bass DB] [--mid DB] [--treble DB]\n"
@@ -527,7 +528,8 @@ int run(const QStringList &argv) {
             return 0;
         }
         out(QStringLiteral("preset   %1%2").arg(state.value("preset").toString(), state.value("dirty").toBool() ? " (edited)" : ""));
-        out(QStringLiteral("eq       %1").arg(state.value("bypass").toBool() ? "bypassed" : "active"));
+        out(QStringLiteral("eq       %1%2").arg(state.value("bypass").toBool() ? "bypassed" : "active",
+                                                state.value("bypassMatch").toBool() ? ", loudness-matched bypass" : ""));
         out(QStringLiteral("preamp   %1 dB").arg(formatGain(state.value("preamp").toDouble())));
         out(QStringLiteral("channel  %1").arg(state.value("link").toBool() ? "L+R" : state.value("channel").toString()));
         out(QStringLiteral("output   %1").arg(state.value("outputLabel").toString()));
@@ -659,6 +661,28 @@ int run(const QStringList &argv) {
 
     // Equalizer.
     if (command == "bypass") {
+        const qsizetype matchIdx = args.indexOf("--match");
+        if (matchIdx >= 0) {
+            args.remove(matchIdx, 1);
+            QJsonObject mm{{"cmd", "setBypassMatch"}};
+            if (matchIdx < args.size() && (args[matchIdx] == "on" || args[matchIdx] == "off")) {
+                mm.insert("on", args[matchIdx] == "on");
+                args.remove(matchIdx, 1);
+            }
+            if (args.size() > 2 || (args.size() == 2 && args[1] != "on" && args[1] != "off")) {
+                err("usage: preamp bypass [on|off] [--match [on|off]]");
+                return 1;
+            }
+            const QJsonObject mr = send(mm);
+            if (!mr.value("ok").toBool() || args.size() == 1)
+                return finish(mr, json,
+                              mr.value("bypassMatch").toBool() ? "Loudness-matched bypass is on."
+                                                               : "Loudness-matched bypass is off.");
+        }
+        if (args.size() > 2 || (args.size() == 2 && args[1] != "on" && args[1] != "off")) {
+            err("usage: preamp bypass [on|off] [--match [on|off]]");
+            return 1;
+        }
         QJsonObject m{{"cmd", "setBypass"}};
         if (args.value(1) == "on")
             m.insert("on", true);

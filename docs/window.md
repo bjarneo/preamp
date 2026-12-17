@@ -78,3 +78,5 @@ With `L+R`, an edit changes both channels. With `L` or `R`, you edit one channel
 ## Bypass
 
 Bypass turns off the preamp gain and the ten bands, so you hear the difference. Effects, room, width and balance stay on. Press `b`, click `bypass`, or right-click the bar widget.
+
+Enable **match bypass loudness** in the Studio view (under `preamp · auto`) or run `preamp bypass --match on` to keep the bypassed signal matched to the perceived loudness of the equalized curve when A/B testing.
