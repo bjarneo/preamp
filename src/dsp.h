@@ -24,7 +24,9 @@ enum class Room { Off, Small, Studio, Hall };
 struct Params {
     double sampleRate = 48000;
     bool eq = true;
+    bool bypassMatch = false;      // match live K-weighted loudness while bypassed
     float preamp = 1;              // linear gain in front of the biquads
+    float bypassGain = 1;          // fallback linear gain while bypassed before audio arrives
     eq::Coefficients coeffs[2][eq::BandCount];
     float width = 1;               // 0 mono, 1 as is, 2 twice as wide
     Room room = Room::Off;
@@ -33,7 +35,7 @@ struct Params {
 
 // Builds Params from the model. Bands are the left and right curves.
 Params makeParams(double sampleRate, bool eqOn, const eq::Bands &left, const eq::Bands &right, double preampDb,
-                  double width, Room room, double balance);
+                  double width, Room room, double balance, bool bypassMatch = false, double bypassGainDb = 0);
 
 struct Chain {
     std::vector<std::unique_ptr<plugins::Instance>> instances;
@@ -95,6 +97,18 @@ private:
 
     // Biquad state, transposed direct form II, per channel and band.
     double m_z[2][eq::BandCount][2] = {};
+    bool m_wasEq = true;
+    bool m_wasBypassMatch = false;
+    // Live ITU-R BS.1770 K-weighting filters and gated power meters for
+    // signal-based loudness-matched bypass.
+    eq::Coefficients m_kStage1, m_kStage2;
+    double m_kIn[2][2][2] = {};
+    double m_kEq[2][2][2] = {};
+    double m_powIn = 0, m_powEq = 0, m_activeSec = 0;
+    float m_matchGain = 1, m_eqMix = 1;
+    bool m_hasCurve = false;
+    float m_lastPreamp = 1;
+    eq::Coefficients m_lastCoeffs[2][eq::BandCount] = {};
     // Smoothed gains, so a slider never clicks.
     float m_preamp = 1, m_width = 1, m_balance[2] = {1, 1};
     double m_rate = 0;

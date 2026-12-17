@@ -124,6 +124,7 @@ private:
     QString m_preset = "Flat";
     bool m_dirty = false;
     bool m_bypass = false;
+    bool m_bypassMatch = false;
     QVector<Preset> m_presets;
     // Goes up when a preset is added, replaced or deleted, so the window
     // knows to fetch the library again.

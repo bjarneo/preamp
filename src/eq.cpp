@@ -21,7 +21,21 @@ const double MacroWeights[3][BandCount] = {
     {0, 0, 0, 0, 0, 0, .15, .5, .85, 1},
 };
 
+// ITU-R BS.1770-4 K-weighting biquads at 48 kHz (DisplayRate):
+// high-shelf pre-filter followed by the RLB high-pass.
+const Coefficients KStage1{1.53512485958697, -2.69169618940638, 1.19839281085285,
+                           -1.69065929318241, 0.73248077421585};
+const Coefficients KStage2{1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621};
+
 double roundTenth(double v) { return std::round(v * 10) / 10; }
+
+double magnitudeSquared(const Coefficients &c, double freq, double sampleRate) {
+    const double w = 2 * M_PI * freq / sampleRate;
+    const double c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2 * w), s2 = std::sin(2 * w);
+    const double nr = c.b0 + c.b1 * c1 + c.b2 * c2, ni = -(c.b1 * s1 + c.b2 * s2);
+    const double dr = 1 + c.a1 * c1 + c.a2 * c2, di = -(c.a1 * s1 + c.a2 * s2);
+    return (nr * nr + ni * ni) / (dr * dr + di * di);
+}
 
 } // namespace
 
@@ -79,12 +93,7 @@ Coefficients design(const Band &band, double sampleRate) {
 double response(const Band &band, double freq, double sampleRate) {
     if (std::abs(band.gain) < 1e-3)
         return 0;
-    const Coefficients c = design(band, sampleRate);
-    const double w = 2 * M_PI * freq / sampleRate;
-    const double c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2 * w), s2 = std::sin(2 * w);
-    const double nr = c.b0 + c.b1 * c1 + c.b2 * c2, ni = -(c.b1 * s1 + c.b2 * s2);
-    const double dr = 1 + c.a1 * c1 + c.a2 * c2, di = -(c.a1 * s1 + c.a2 * s2);
-    return 10 * std::log10((nr * nr + ni * ni) / (dr * dr + di * di));
+    return 10 * std::log10(magnitudeSquared(design(band, sampleRate), freq, sampleRate));
 }
 
 double response(const Bands &bands, double freq, double sampleRate) {
@@ -109,6 +118,46 @@ double autoPreamp(const Bands &left, const Bands &right) {
         loudest = std::max({loudest, response(left, f), response(right, f)});
     const double cut = -std::ceil(loudest * 2) / 2;
     return cut == 0 ? 0 : cut;
+}
+
+double bypassGain(const Bands &left, const Bands &right, double preampDb) {
+    QVector<Coefficients> lc, rc;
+    lc.reserve(left.size());
+    rc.reserve(right.size());
+    for (const Band &b : left)
+        if (std::abs(b.gain) >= 1e-3)
+            lc << design(b, DisplayRate);
+    for (const Band &b : right)
+        if (std::abs(b.gain) >= 1e-3)
+            rc << design(b, DisplayRate);
+    if (lc.isEmpty() && rc.isEmpty()) {
+        const double db = std::min(0.0, preampDb);
+        return std::abs(db) < 1e-9 ? 0 : db;
+    }
+
+    // Uniform log-frequency spacing models pink noise; a 40 Hz high-pass and
+    // 1.5 kHz low-pass approximate real program material (IEC 60268-1),
+    // weighted by ITU-R BS.1770 K-weighting for perceived loudness.
+    const double prePower = std::pow(10.0, preampDb / 10.0);
+    double weighted = 0, weightSum = 0;
+    for (int i = 0; i <= 400; ++i) {
+        const double f = std::pow(10.0, LogMin + i / 400.0 * (LogMax - LogMin));
+        const double rLow = f / 40.0;
+        const double rHigh = f / 1500.0;
+        const double program = (rLow * rLow * rLow * rLow / (1.0 + rLow * rLow * rLow * rLow)) / (1.0 + rHigh * rHigh);
+        const double w = program * magnitudeSquared(KStage1, f, DisplayRate) * magnitudeSquared(KStage2, f, DisplayRate);
+        double pL = prePower, pR = prePower;
+        for (const Coefficients &c : lc)
+            pL *= magnitudeSquared(c, f, DisplayRate);
+        for (const Coefficients &c : rc)
+            pR *= magnitudeSquared(c, f, DisplayRate);
+        weighted += w * 0.5 * (pL + pR);
+        weightSum += w;
+    }
+    if (weightSum <= 0 || weighted <= 0)
+        return 0;
+    const double db = std::min(0.0, 10.0 * std::log10(weighted / weightSum));
+    return std::abs(db) < 1e-9 ? 0 : db;
 }
 
 double macro(const Bands &bands, int which) {

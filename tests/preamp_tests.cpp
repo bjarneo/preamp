@@ -89,6 +89,34 @@ private slots:
         QVERIFY(loudest + cut > -0.5);
     }
 
+    void bypassGainMatchesCurveLoudness() {
+        const eq::Bands flat = eq::flat();
+        QCOMPARE(eq::bypassGain(flat, flat, 0), 0.0);
+
+        // Bass boost: loudness-matched bypass sits between autoPreamp and 0 dB.
+        const eq::Bands boost = eq::fromGains({6, 5, 3.5, 1.5, 0, 0, 0, 0, 0, 0});
+        const double pre = eq::autoPreamp(boost, boost);
+        const double boostMatch = eq::bypassGain(boost, boost, pre);
+        QVERIFY2(boostMatch < 0 && boostMatch > pre, qPrintable(QString("%1 vs %2").arg(boostMatch).arg(pre)));
+
+        // Bass cut: autoPreamp is 0 dB, yet bypass still attenuates to match the cut.
+        const eq::Bands cut = eq::fromGains({-6, -5, -3.5, -1.5, 0, 0, 0, 0, 0, 0});
+        QCOMPARE(eq::autoPreamp(cut, cut), 0.0);
+        const double cutMatch = eq::bypassGain(cut, cut, 0.0);
+        QVERIFY2(cutMatch < -0.1 && cutMatch > -3.0, qPrintable(QString::number(cutMatch)));
+
+        // Cutting every band produces a deep negative bypass gain matching the curve.
+        const eq::Bands allCut = eq::fromGains({-6, -6, -6, -6, -6, -6, -6, -6, -6, -6});
+        const double allCutMatch = eq::bypassGain(allCut, allCut, eq::autoPreamp(allCut, allCut));
+        QVERIFY2(allCutMatch < -6.0 && allCutMatch > -9.0, qPrintable(QString::number(allCutMatch)));
+
+        // Never boosts above 0 dB for any built-in preset.
+        for (const eq::Preset &preset : eq::builtins()) {
+            const double p = eq::autoPreamp(preset.left, preset.right);
+            QVERIFY(eq::bypassGain(preset.left, preset.right, p) <= 0.0);
+        }
+    }
+
     void macrosMoveTheirBands() {
         const eq::Bands bass = eq::withMacro(eq::flat(), 0, 4);
         QVERIFY(std::abs(eq::macro(bass, 0) - 4) < 0.1);
@@ -183,6 +211,49 @@ private slots:
         p.post(dsp::makeParams(48000, false, b, b, -12, 1, dsp::Room::Off, 0));
         const auto out = run(p, sine(1000, 0.25, 24000));
         QVERIFY(std::abs(peakOf(out, 12000) - 0.25) < 0.001);
+    }
+
+    void loudnessMatchedBypassMatchesLiveSignal() {
+        eq::Bands b = eq::flat();
+        b[5].gain = 12; // +12 dB at 1 kHz, autoPreamp = -12 dB
+        const double pre = eq::autoPreamp(b, b);
+        const double fallback = eq::bypassGain(b, b, pre);
+
+        // 1 kHz tone: EQ + preamp is ~0 dB, so live loudness-matched bypass
+        // matches unity (~0.25) rather than the static fallback.
+        {
+            dsp::Processor p;
+            p.post(dsp::makeParams(48000, true, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
+            const auto eqOut = run(p, sine(1000, 0.25, 48000));
+            const double eqPeak = peakOf(eqOut, 24000);
+            p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
+            const auto bypOut = run(p, sine(1000, 0.25, 48000));
+            const double bypPeak = peakOf(bypOut, 24000);
+            QVERIFY2(std::abs(bypPeak - eqPeak) < 0.01, qPrintable(QString("%1 vs %2").arg(bypPeak).arg(eqPeak)));
+        }
+
+        // 100 Hz tone: EQ + preamp is ~-12 dB, so live loudness-matched bypass
+        // matches ~-12 dB (~0.063) for that signal.
+        {
+            dsp::Processor p;
+            p.post(dsp::makeParams(48000, true, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
+            const auto eqOut = run(p, sine(100, 0.25, 48000));
+            const double eqPeak = peakOf(eqOut, 24000);
+            p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
+            const auto bypOut = run(p, sine(100, 0.25, 48000));
+            const double bypPeak = peakOf(bypOut, 24000);
+            QVERIFY2(std::abs(bypPeak - eqPeak) < 0.005, qPrintable(QString("%1 vs %2").arg(bypPeak).arg(eqPeak)));
+        }
+
+        // Silence before audio never produces NaN/Inf.
+        {
+            dsp::Processor p;
+            p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
+            const std::vector<float> quiet(4096, 0.f);
+            const auto out = run(p, quiet);
+            for (float v : out)
+                QVERIFY(std::isfinite(v) && v == 0.f);
+        }
     }
 
     void balanceTurnsOneSideDown() {
