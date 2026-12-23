@@ -37,6 +37,7 @@ Window {
         property alias mode: settings.mode
         property bool help: false
         property bool picker: false
+        property bool exporting: false
 
         readonly property var st: preamp.state
         readonly property string channel: st.link === false ? (st.channel || "L") : "L"
@@ -138,12 +139,19 @@ Window {
         function closeOverlays() {
             help = false
             picker = false
+            exporting = false
             app.forceActiveFocus()
         }
 
         Keys.onPressed: event => {
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
                 return
+            if (exporting) {
+                if (event.key === Qt.Key_Escape)
+                    closeOverlays()
+                event.accepted = true
+                return
+            }
             if (help || picker) {
                 if (event.key === Qt.Key_Escape || event.text === "?")
                     closeOverlays()
@@ -188,6 +196,8 @@ Window {
                 preamp.send({cmd: "setBand", i: sel, g: 0})
             else if (t === "b")
                 preamp.send({cmd: "setBypass"})
+            else if (t === "e" && preamp.connected)
+                exporting = true
             else if (t === "c")
                 preamp.send({cmd: "cycleChannel"})
             else if (t === "m") {
@@ -233,7 +243,10 @@ Window {
             anchors.fill: parent
             app: app
             visible: app.view === "modes"
-            onCommandFinished: app.forceActiveFocus()
+            onCommandFinished: {
+                if (!app.exporting)
+                    app.forceActiveFocus()
+            }
         }
         ChainView {
             anchors.fill: parent
@@ -253,7 +266,19 @@ Window {
             y: parent.height - 31 - height
             width: parent.width
             visible: app.view !== "modes" && active
-            onFinished: app.forceActiveFocus()
+            onFinished: {
+                if (!app.exporting)
+                    app.forceActiveFocus()
+            }
+        }
+
+        ExportDialog {
+            anchors.fill: parent
+            visible: app.exporting
+            onClosed: {
+                app.exporting = false
+                app.forceActiveFocus()
+            }
         }
 
         PluginPicker {

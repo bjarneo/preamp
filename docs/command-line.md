@@ -91,6 +91,23 @@ The limits for a band are:
 
 Effects and rules count from 1, in the order that `preamp plugins` and `preamp rules` show.
 
+## Export a file
+
+`preamp export INPUT OUTPUT` writes a new file with the current chain applied: the preamp gain, the ten bands, the effects, the width, the room and the balance. `preamp render` is the same command. The render runs in the command, from the chain it reads off the service, so a long file does not block the audio thread.
+
+The device volume, and the volume of each app, stay out of it. Those belong to playback.
+
+The file keeps its sample rate and its channel count. A mono file is fed to both sides of the chain and folded back to mono. Channels past the stereo pair are copied unchanged, because the live chain is stereo. WAV, AIFF and CAF are 32-bit float, so a peak above full scale is kept. FLAC is 24-bit. OGG and MP3 are lossy. When the format cannot store a sample at full scale, preamp turns the whole file down by one gain so the peak fits, and reports that trim. The shape of the chain does not change.
+
+Press `e` in the window, or type `:export` in the command bar, to pick the files there.
+
+```sh
+preamp export song.wav song-eq.flac
+preamp --json export song.wav song-eq.wav
+```
+
+With `--json`, the command prints `rate`, `channels`, `frames`, `peak`, `headroom` and `format`. `peak` is the linear peak before a trim. `headroom` is that trim in dB, and it is 0 when every sample is kept.
+
 ## Rules
 
 | Command | Action |

@@ -1,7 +1,7 @@
 QT += core gui qml quick network dbus
 
 CONFIG += c++20 release link_pkgconfig
-PKGCONFIG += libpipewire-0.3 lilv-0
+PKGCONFIG += libpipewire-0.3 lilv-0 sndfile
 TARGET = preamp
 TEMPLATE = app
 
@@ -22,6 +22,7 @@ HEADERS += \
     src/ipc.h \
     src/plugins.h \
     src/pwengine.h \
+    src/render.h \
     src/theme.h \
     src/translator.h
 
@@ -40,6 +41,7 @@ SOURCES += \
     src/main.cpp \
     src/plugins.cpp \
     src/pwengine.cpp \
+    src/render.cpp \
     src/theme.cpp \
     src/translator.cpp
 

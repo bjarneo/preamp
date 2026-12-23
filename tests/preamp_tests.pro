@@ -1,6 +1,6 @@
 QT += core gui network quick testlib
 CONFIG += c++20 testcase link_pkgconfig
-PKGCONFIG += lilv-0
+PKGCONFIG += lilv-0 sndfile
 TARGET = preamp_tests
 TEMPLATE = app
 
@@ -15,6 +15,7 @@ HEADERS += \
     ../src/eq.h \
     ../src/graph.h \
     ../src/plugins.h \
+    ../src/render.h \
     ../src/theme.h \
     ../src/translator.h
 
@@ -27,5 +28,6 @@ SOURCES += \
     ../src/eq.cpp \
     ../src/graph.cpp \
     ../src/plugins.cpp \
+    ../src/render.cpp \
     ../src/theme.cpp \
     ../src/translator.cpp

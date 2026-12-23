@@ -6,7 +6,7 @@ The audio goes through preamp in this order:
 apps → preamp sink → preamp gain → ten bands → effects → width → room → balance → output
 ```
 
-The Signal chain view shows the same order. Bypass turns off the preamp gain and the ten bands. The other steps stay on.
+The Signal chain view shows the same order. Bypass turns off the preamp gain and the ten bands. The other steps stay on. `preamp export` runs a file through this same order.
 
 ## Select the output
 

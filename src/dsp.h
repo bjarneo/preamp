@@ -100,6 +100,11 @@ private:
     double m_rate = 0;
 
     std::unique_ptr<Reverb> m_reverb;
+    // The room the reverb is set up for. It belongs to this processor. A
+    // thread-local room made the next processor skip setRoom when the
+    // previous one had already asked for the same room, and the new reverb
+    // stayed on the constructor's studio settings.
+    Room m_applied = Room::Off;
     std::vector<float> m_a[2], m_b[2];
     Ring m_ring;
 };

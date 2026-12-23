@@ -43,12 +43,14 @@ preamp plugin off 1                            # on N, off N, remove N, move N T
 preamp plugin set 1 cr 6                       # list them with plugin params 1, reset with default
 preamp pin                                     # apply this preset each time this output is picked
 preamp rule add call Discord --preset Podcast  # or fullscreen, then rule set N and rule remove N
+preamp export in.wav out.flac               # bake the current chain into a new file. `render` is the same
 ```
 
 ## Notes
 
 - The preamp gain is automatic. It cuts the input so that the loudest point of the curve stays at 0 dB.
 - Bypass turns off the preamp gain and the ten bands. Effects, room, width and balance stay on.
+- `preamp export INPUT OUTPUT` applies that same chain to a file. It keeps the file's sample rate and channel count. The device volume is not part of the chain. WAV stays 32-bit float. FLAC, OGG and MP3 are turned down if the peak would not fit.
 - `preamp` with no arguments opens the window. The user can press `?` there to see every key.
 - Do not edit `~/.config/preamp/config.json` while the service runs. The service writes the file again.
 - The socket protocol is in https://github.com/bjarneo/preamp/blob/main/docs/ipc.md.

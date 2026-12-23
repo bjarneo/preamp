@@ -1,9 +1,12 @@
 #include "controller.h"
 
 #include "eq.h"
+#include "render.h"
 
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <algorithm>
 
 namespace {
@@ -214,6 +217,39 @@ double Controller::response(const QVariantList &bands, double freq) const {
 
 double Controller::bandResponse(const QVariantMap &band, double freq) const {
     return eq::response(bandFrom(band), freq);
+}
+
+QString Controller::exportFile(const QString &input, const QString &output, bool notifyError) {
+    auto fail = [&](const QString &error) {
+        if (notifyError)
+            setNotice(error);
+        return error;
+    };
+    if (m_exporting)
+        return fail(tr("An export is already running."));
+    if (!m_client.isConnected() || !m_haveState)
+        return fail(tr("The preamp service is not running. Start it with: systemctl --user enable --now preamp.service"));
+    m_exporting = true;
+    struct Busy {
+        bool &flag;
+        ~Busy() { flag = false; }
+    } busy{m_exporting};
+
+    const QJsonObject state = QJsonObject::fromVariantMap(m_state);
+    render::Settings settings = render::fromState(state);
+    const QString controls = render::loadOverrides(settings, [this](int index) {
+        return m_client.request(QJsonObject{{"cmd", "pluginParams"}, {"i", index}});
+    });
+    if (!controls.isEmpty())
+        return fail(controls);
+    const render::Report report = render::file(input, output, settings);
+    if (!report.ok)
+        return fail(report.error);
+    if (report.headroomDb > 0.05)
+        setNotice(tr("Wrote %1, trimmed %2 dB").arg(QFileInfo(output).fileName(), QString::number(report.headroomDb, 'f', 1)));
+    else
+        setNotice(tr("Wrote %1").arg(QFileInfo(output).fileName()));
+    return {};
 }
 
 void Controller::setNotice(const QString &text) {

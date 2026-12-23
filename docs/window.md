@@ -36,6 +36,7 @@ In the presets view:
 | `-` `+` | Decrease or increase the volume by 5% |
 | `1` to `8` | Apply a preset |
 | `b` | Bypass the equalizer |
+| `e` | Export the current chain to a file |
 | `tab` | Go to the next view |
 | `q` | Quit |
 
@@ -51,6 +52,7 @@ In the other views:
 | `1` to `8` | Apply a preset |
 | `c` | Select the channel: L+R, L or R |
 | `b` | Bypass the equalizer |
+| `e` | Export the current chain to a file |
 | `m` | Select the next mode: basic, graphic or parametric |
 | `:` | Open the command bar |
 | `tab` | Go to the next view |
@@ -70,6 +72,7 @@ The command bar also accepts these commands:
 | `rm NAME` | Delete a saved preset |
 | `pin` | Apply the current preset each time this output is selected |
 | `unpin` | Remove the pin from this output |
+| `export` | Open the export dialog. `export INPUT OUTPUT` writes the file. Paths with spaces need the dialog or `preamp export`. |
 
 ## Channels
 
