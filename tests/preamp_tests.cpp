@@ -5,6 +5,7 @@
 #include <QtTest>
 #include <cfloat>
 #include <cmath>
+#include <limits>
 
 #include "analyzer.h"
 #include "autoeq.h"
@@ -24,22 +25,32 @@ void write(const QString &path, const QByteArray &contents) {
     file.write(contents);
 }
 
-std::vector<float> sine(double freq, double amplitude, int frames, double rate = 48000) {
+std::vector<float> sine(double freq, double amplitude, int frames, double rate = 48000, int phaseOffset = 0) {
     std::vector<float> out(frames);
     for (int i = 0; i < frames; ++i)
-        out[i] = float(amplitude * std::sin(2 * M_PI * freq * i / rate));
+        out[i] = float(amplitude * std::sin(2 * M_PI * freq * (i + phaseOffset) / rate));
     return out;
+}
+
+// Runs a stereo signal through the processor, in quanta, collecting retired
+// params so consecutive post() calls in tests are always adopted.
+void runStereo(dsp::Processor &p, const std::vector<float> &inL, const std::vector<float> &inR,
+               std::vector<float> &outL, std::vector<float> &outR, uint32_t quantum = 1024) {
+    outL.resize(inL.size());
+    outR.resize(inR.size());
+    for (size_t at = 0; at < inL.size(); at += quantum) {
+        const uint32_t n = uint32_t(std::min<size_t>(quantum, inL.size() - at));
+        const float *src[2] = {inL.data() + at, inR.data() + at};
+        float *dst[2] = {outL.data() + at, outR.data() + at};
+        p.process(src, dst, n);
+        p.collect();
+    }
 }
 
 // Runs a mono signal through the processor on both channels, in quanta.
 std::vector<float> run(dsp::Processor &p, const std::vector<float> &in, uint32_t quantum = 1024) {
-    std::vector<float> outL(in.size()), outR(in.size());
-    for (size_t at = 0; at < in.size(); at += quantum) {
-        const uint32_t n = uint32_t(std::min<size_t>(quantum, in.size() - at));
-        const float *src[2] = {in.data() + at, in.data() + at};
-        float *dst[2] = {outL.data() + at, outR.data() + at};
-        p.process(src, dst, n);
-    }
+    std::vector<float> outL, outR;
+    runStereo(p, in, in, outL, outR, quantum);
     return outL;
 }
 
@@ -91,29 +102,43 @@ private slots:
 
     void bypassGainMatchesCurveLoudness() {
         const eq::Bands flat = eq::flat();
-        QCOMPARE(eq::bypassGain(flat, flat, 0), 0.0);
+        for (double rate : {44100.0, 48000.0, 96000.0, 192000.0})
+            QCOMPARE(eq::bypassGain(flat, 0, rate), 0.0);
 
         // Bass boost: loudness-matched bypass sits between autoPreamp and 0 dB.
         const eq::Bands boost = eq::fromGains({6, 5, 3.5, 1.5, 0, 0, 0, 0, 0, 0});
         const double pre = eq::autoPreamp(boost, boost);
-        const double boostMatch = eq::bypassGain(boost, boost, pre);
+        const double boostMatch = eq::bypassGain(boost, pre, 48000);
         QVERIFY2(boostMatch < 0 && boostMatch > pre, qPrintable(QString("%1 vs %2").arg(boostMatch).arg(pre)));
 
         // Bass cut: autoPreamp is 0 dB, yet bypass still attenuates to match the cut.
         const eq::Bands cut = eq::fromGains({-6, -5, -3.5, -1.5, 0, 0, 0, 0, 0, 0});
         QCOMPARE(eq::autoPreamp(cut, cut), 0.0);
-        const double cutMatch = eq::bypassGain(cut, cut, 0.0);
+        const double cutMatch = eq::bypassGain(cut, 0.0, 48000);
         QVERIFY2(cutMatch < -0.1 && cutMatch > -3.0, qPrintable(QString::number(cutMatch)));
+
+        // Treble boost: IEC 60268-1 weighting keeps treble properly weighted.
+        const eq::Bands treble = eq::fromGains({0, 0, 0, 0, 0, 0, 1, 2.5, 4, 5});
+        const double treblePre = eq::autoPreamp(treble, treble);
+        const double trebleMatch = eq::bypassGain(treble, treblePre, 48000);
+        QVERIFY2(trebleMatch < 0 && trebleMatch > treblePre,
+                 qPrintable(QString("%1 vs %2").arg(trebleMatch).arg(treblePre)));
 
         // Cutting every band produces a deep negative bypass gain matching the curve.
         const eq::Bands allCut = eq::fromGains({-6, -6, -6, -6, -6, -6, -6, -6, -6, -6});
-        const double allCutMatch = eq::bypassGain(allCut, allCut, eq::autoPreamp(allCut, allCut));
+        const double allCutMatch = eq::bypassGain(allCut, eq::autoPreamp(allCut, allCut), 48000);
         QVERIFY2(allCutMatch < -6.0 && allCutMatch > -9.0, qPrintable(QString::number(allCutMatch)));
 
-        // Never boosts above 0 dB for any built-in preset.
+        // A narrow Q=10 peak off the uniform grid still changes the integral.
+        eq::Bands narrow = eq::flat();
+        narrow[5] = eq::Band{1234.5, -12.0, 10.0, eq::FilterType::Peak};
+        QVERIFY(eq::bypassGain(narrow, 0.0, 48000) < -0.05);
+
+        // Never boosts above 0 dB for any built-in preset at any sample rate.
         for (const eq::Preset &preset : eq::builtins()) {
             const double p = eq::autoPreamp(preset.left, preset.right);
-            QVERIFY(eq::bypassGain(preset.left, preset.right, p) <= 0.0);
+            for (double rate : {48000.0, 192000.0})
+                QVERIFY(eq::bypassGain(preset.left, p, rate) <= 0.0);
         }
     }
 
@@ -213,47 +238,237 @@ private slots:
         QVERIFY(std::abs(peakOf(out, 12000) - 0.25) < 0.001);
     }
 
-    void loudnessMatchedBypassMatchesLiveSignal() {
+    void loudnessMatchedBypassHoldsGainAcrossSpectrumChange() {
         eq::Bands b = eq::flat();
         b[5].gain = 12; // +12 dB at 1 kHz, autoPreamp = -12 dB
         const double pre = eq::autoPreamp(b, b);
-        const double fallback = eq::bypassGain(b, b, pre);
+        const double staticLin = std::pow(10.0, eq::bypassGain(b, pre, 48000) / 20.0);
 
-        // 1 kHz tone: EQ + preamp is ~0 dB, so live loudness-matched bypass
-        // matches unity (~0.25) rather than the static fallback.
-        {
-            dsp::Processor p;
-            p.post(dsp::makeParams(48000, true, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
-            const auto eqOut = run(p, sine(1000, 0.25, 48000));
-            const double eqPeak = peakOf(eqOut, 24000);
-            p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
-            const auto bypOut = run(p, sine(1000, 0.25, 48000));
-            const double bypPeak = peakOf(bypOut, 24000);
-            QVERIFY2(std::abs(bypPeak - eqPeak) < 0.01, qPrintable(QString("%1 vs %2").arg(bypPeak).arg(eqPeak)));
-        }
+        dsp::Processor p;
+        // Engage EQ on a 1 kHz tone so the slow trim initializes while active.
+        p.post(dsp::makeParams(48000, true, b, b, pre, 1, dsp::Room::Off, 0, true));
+        run(p, sine(1000, 0.25, 48000 * 2));
 
-        // 100 Hz tone: EQ + preamp is ~-12 dB, so live loudness-matched bypass
-        // matches ~-12 dB (~0.063) for that signal.
-        {
-            dsp::Processor p;
-            p.post(dsp::makeParams(48000, true, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
-            const auto eqOut = run(p, sine(100, 0.25, 48000));
-            const double eqPeak = peakOf(eqOut, 24000);
-            p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
-            const auto bypOut = run(p, sine(100, 0.25, 48000));
-            const double bypPeak = peakOf(bypOut, 24000);
-            QVERIFY2(std::abs(bypPeak - eqPeak) < 0.005, qPrintable(QString("%1 vs %2").arg(bypPeak).arg(eqPeak)));
-        }
+        // Engage bypass: gain must stay anchored within +/-3 dB of eq::bypassGain()
+        // (and <= unity) and stay frozen across spectrum changes while bypassed.
+        p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true));
+        const auto byp1k = run(p, sine(1000, 0.25, 48000));
+        const double g1k = peakOf(byp1k, 24000) / 0.25;
+        QVERIFY2(g1k <= 1.001, qPrintable(QString::number(g1k)));
+        QVERIFY2(g1k >= staticLin * 0.70 && g1k <= std::min(1.0, staticLin * 1.42),
+                 qPrintable(QString("g=%1 static=%2").arg(g1k).arg(staticLin)));
 
-        // Silence before audio never produces NaN/Inf.
-        {
+        // Switch spectrum to 100 Hz while still bypassed: gain must NOT drift.
+        const auto byp100 = run(p, sine(100, 0.25, 48000 * 2));
+        const double g100 = peakOf(byp100, 48000) / 0.25;
+        QVERIFY2(std::abs(g100 - g1k) < 1e-3, qPrintable(QString("1k=%1 100Hz=%2").arg(g1k).arg(g100)));
+
+        // And switching back to 1 kHz while bypassed keeps the exact same gain.
+        const auto byp1kAgain = run(p, sine(1000, 0.25, 48000));
+        const double g1kAgain = peakOf(byp1kAgain, 24000) / 0.25;
+        QVERIFY2(std::abs(g1kAgain - g1k) < 1e-3, qPrintable(QString("1k=%1 again=%2").arg(g1k).arg(g1kAgain)));
+
+        // Editing the curve while bypassed must not yank the audible level:
+        // after 100 ms, gain slews smoothly (< 0.5 dB step) rather than snapping.
+        const eq::Bands flat = eq::flat();
+        p.post(dsp::makeParams(48000, false, flat, flat, 0, 1, dsp::Room::Off, 0, true));
+        const auto afterEdit = run(p, sine(1000, 0.25, 4800)); // 100 ms
+        const double gAfterEdit = peakOf(afterEdit, 2400) / 0.25;
+        const double stepDb = std::abs(20.0 * std::log10(gAfterEdit / g1k));
+        QVERIFY2(stepDb > 0.001 && stepDb < 0.5, qPrintable(QString("edit step=%1 dB").arg(stepDb)));
+    }
+
+    void loudnessMatchedBypassTransitionsSmoothly() {
+        const eq::Bands boost = eq::fromGains({6, 5, 3.5, 1.5, 0, 0, 0, 0, 0, 0});
+        const double pre = eq::autoPreamp(boost, boost);
+
+        struct Case {
+            double rate;
+            uint32_t quantum;
+        };
+        const Case cases[] = {{44100, 64}, {44100, 8192}, {192000, 64}, {192000, 8192}};
+
+        for (const Case &c : cases) {
             dsp::Processor p;
-            p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true, fallback));
-            const std::vector<float> quiet(4096, 0.f);
-            const auto out = run(p, quiet);
-            for (float v : out)
-                QVERIFY(std::isfinite(v) && v == 0.f);
+            const double amp = 0.5;
+            const double freq = 200.0;
+            // Max natural sample-to-sample step of the input sine plus the
+            // bounded 18 ms fade slope (never the 1-quantum 64-frame click).
+            const double maxInStep = amp * 2.0 * M_PI * freq / c.rate;
+            const double maxFadeSlope = (M_PI * 0.5) / (0.015 * c.rate) * (2.0 * amp);
+            const double bound = maxInStep + maxFadeSlope * 1.5;
+
+            int phase = 0;
+            auto stepRun = [&](int frames) {
+                const auto in = sine(freq, amp, frames, c.rate, phase);
+                phase += frames;
+                return run(p, in, c.quantum);
+            };
+            auto maxStep = [](const std::vector<float> &prev, const std::vector<float> &cur) {
+                double m = std::abs(double(cur.front()) - double(prev.back()));
+                for (size_t i = 1; i < cur.size(); ++i)
+                    m = std::max(m, std::abs(double(cur[i]) - double(cur[i - 1])));
+                return m;
+            };
+
+            const int settleFrames = std::max(int(c.quantum), int(std::ceil(c.rate * 0.08)));
+
+            // Warm up with EQ engaged.
+            p.post(dsp::makeParams(c.rate, true, boost, boost, pre, 1, dsp::Room::Off, 0, true));
+            const auto warm = stepRun(settleFrames);
+
+            // 1. Bypass engage (eq: true -> false).
+            p.post(dsp::makeParams(c.rate, false, boost, boost, pre, 1, dsp::Room::Off, 0, true));
+            const auto engaged = stepRun(settleFrames);
+            const double engageStep = maxStep(warm, engaged);
+            QVERIFY2(engageStep < bound,
+                     qPrintable(QString("engage sr=%1 q=%2 step=%3 bound=%4")
+                                    .arg(c.rate).arg(c.quantum).arg(engageStep).arg(bound)));
+
+            // At 8192-frame quantum / 44.1 kHz, the fade must settle in ~18 ms
+            // (well before 30 ms), not comb across the entire 186 ms block.
+            if (c.rate == 44100 && c.quantum == 8192) {
+                const size_t after25ms = size_t(c.rate * 0.025);
+                const double expected = amp * std::pow(10.0, eq::bypassGain(boost, pre, c.rate) / 20.0);
+                const double latePeak = peakOf(engaged, after25ms);
+                QVERIFY2(std::abs(latePeak - expected) < 0.02,
+                         qPrintable(QString("latePeak=%1 expected=%2").arg(latePeak).arg(expected)));
+            }
+
+            // 2. Bypass release (eq: false -> true).
+            p.post(dsp::makeParams(c.rate, true, boost, boost, pre, 1, dsp::Room::Off, 0, true));
+            const auto released = stepRun(settleFrames);
+            const double releaseStep = maxStep(engaged, released);
+            QVERIFY2(releaseStep < bound,
+                     qPrintable(QString("release sr=%1 q=%2 step=%3 bound=%4")
+                                    .arg(c.rate).arg(c.quantum).arg(releaseStep).arg(bound)));
+
+            // 3. Disabling bypassMatch while bypassed (eq == false, match: true -> false).
+            p.post(dsp::makeParams(c.rate, false, boost, boost, pre, 1, dsp::Room::Off, 0, true));
+            const auto bypMatched = stepRun(settleFrames);
+            p.post(dsp::makeParams(c.rate, false, boost, boost, pre, 1, dsp::Room::Off, 0, false));
+            const auto matchOff = stepRun(settleFrames);
+            const double offStep = maxStep(bypMatched, matchOff);
+            QVERIFY2(offStep < bound,
+                     qPrintable(QString("matchOff sr=%1 q=%2 step=%3 bound=%4")
+                                    .arg(c.rate).arg(c.quantum).arg(offStep).arg(bound)));
+            QVERIFY2(std::abs(peakOf(matchOff, size_t(c.rate * 0.03)) - amp) < 0.01,
+                     qPrintable(QString("unmatched peak=%1").arg(peakOf(matchOff, size_t(c.rate * 0.03)))));
         }
+    }
+
+    void loudnessMatchedBypassHoldsGainAcrossSilence() {
+        eq::Bands b = eq::flat();
+        b[5].gain = 12;
+        const double pre = eq::autoPreamp(b, b);
+
+        dsp::Processor p;
+        // Loud tone while EQ is on.
+        p.post(dsp::makeParams(48000, true, b, b, pre, 1, dsp::Room::Off, 0, true));
+        run(p, sine(1000, 0.5, 48000 * 2));
+
+        // Measure bypassed gain before silence.
+        p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true));
+        const auto probeBefore = run(p, sine(1000, 0.25, 24000));
+        const double gBefore = peakOf(probeBefore, 12000) / 0.25;
+
+        // Digital silence while bypassed: output is strictly 0 and finite.
+        const std::vector<float> silence(48000 * 2, 0.f);
+        const auto silentByp = run(p, silence);
+        for (float v : silentByp)
+            QVERIFY(std::isfinite(v) && v == 0.f);
+
+        // Gain after bypassed silence is unchanged.
+        const auto probeAfterByp = run(p, sine(1000, 0.25, 24000));
+        const double gAfterByp = peakOf(probeAfterByp, 12000) / 0.25;
+        QVERIFY2(std::abs(gAfterByp - gBefore) < 1e-4, qPrintable(QString("%1 vs %2").arg(gBefore).arg(gAfterByp)));
+
+        // Digital silence while EQ is on: gate stays closed, gain stays held.
+        p.post(dsp::makeParams(48000, true, b, b, pre, 1, dsp::Room::Off, 0, true));
+        const auto silentEq = run(p, silence);
+        for (float v : silentEq)
+            QVERIFY(std::isfinite(v));
+        QVERIFY(peakOf(silentEq, 48000) < 1e-6);
+
+        p.post(dsp::makeParams(48000, false, b, b, pre, 1, dsp::Room::Off, 0, true));
+        const auto probeAfterEq = run(p, sine(1000, 0.25, 24000));
+        const double gAfterEq = peakOf(probeAfterEq, 12000) / 0.25;
+        QVERIFY2(std::abs(gAfterEq - gBefore) < 1e-3, qPrintable(QString("%1 vs %2").arg(gBefore).arg(gAfterEq)));
+    }
+
+    void loudnessMatchedBypassRecoversFromNonFinite() {
+        eq::Bands b = eq::flat();
+        b[5].gain = 12;
+        const double pre = eq::autoPreamp(b, b);
+
+        for (bool startBypassed : {false, true}) {
+            dsp::Processor p;
+            p.post(dsp::makeParams(48000, !startBypassed, b, b, pre, 1, dsp::Room::Off, 0, true));
+            run(p, sine(1000, 0.25, 24000));
+
+            // Feed a single +Inf sample inside a block.
+            auto bad = sine(1000, 0.25, 1024);
+            bad[10] = std::numeric_limits<float>::infinity();
+            run(p, bad);
+
+            // Subsequent finite sine must recover completely finite in both states.
+            const auto rec1 = run(p, sine(1000, 0.25, 24000));
+            for (float v : rec1)
+                QVERIFY(std::isfinite(v));
+            QVERIFY(peakOf(rec1, 12000) > 0.01);
+
+            p.post(dsp::makeParams(48000, startBypassed, b, b, pre, 1, dsp::Room::Off, 0, true));
+            const auto rec2 = run(p, sine(1000, 0.25, 24000));
+            for (float v : rec2)
+                QVERIFY(std::isfinite(v));
+            QVERIFY(peakOf(rec2, 12000) > 0.01);
+        }
+    }
+
+    void loudnessMatchedBypassMatchesUnlinkedChannels() {
+        eq::Bands left = eq::flat();
+        eq::Bands right = eq::flat();
+        left[5].gain = 12;  // +12 dB at 1 kHz
+        right[5].gain = -12; // -12 dB at 1 kHz
+        const double pre = eq::autoPreamp(left, right);
+        const double bgLDb = eq::bypassGain(left, pre, 48000);
+        const double bgRDb = eq::bypassGain(right, pre, 48000);
+        QVERIFY2(bgLDb - bgRDb > 6.0, qPrintable(QString("L=%1 dB R=%2 dB").arg(bgLDb).arg(bgRDb)));
+
+        dsp::Processor p;
+        const auto tone = sine(1000, 0.25, 48000);
+        std::vector<float> outL, outR;
+
+        p.post(dsp::makeParams(48000, true, left, right, pre, 1, dsp::Room::Off, 0, true));
+        runStereo(p, tone, tone, outL, outR);
+
+        p.post(dsp::makeParams(48000, false, left, right, pre, 1, dsp::Room::Off, 0, true));
+        runStereo(p, tone, tone, outL, outR);
+
+        const double gL = peakOf(outL, 24000) / 0.25;
+        const double gR = peakOf(outR, 24000) / 0.25;
+        const double expL = std::pow(10.0, bgLDb / 20.0);
+        const double expR = std::pow(10.0, bgRDb / 20.0);
+        QVERIFY2(gL >= expL * 0.70 && gL <= std::min(1.0, expL * 1.42),
+                 qPrintable(QString("gL=%1 expL=%2").arg(gL).arg(expL)));
+        QVERIFY2(gR >= expR * 0.70 && gR <= std::min(1.0, expR * 1.42),
+                 qPrintable(QString("gR=%1 expR=%2").arg(gR).arg(expR)));
+        QVERIFY2(20.0 * std::log10(gL / gR) > 6.0,
+                 qPrintable(QString("L/R diff=%1 dB").arg(20.0 * std::log10(gL / gR))));
+
+        // Linked curves with asymmetric L/R input must keep identical L and R bypass gain.
+        dsp::Processor linked;
+        const double preL = eq::autoPreamp(left, left);
+        const auto loud = sine(1000, 0.5, 48000);
+        const auto quiet = sine(100, 0.05, 48000);
+        linked.post(dsp::makeParams(48000, true, left, left, preL, 1, dsp::Room::Off, 0, true));
+        runStereo(linked, loud, quiet, outL, outR);
+        linked.post(dsp::makeParams(48000, false, left, left, preL, 1, dsp::Room::Off, 0, true));
+        runStereo(linked, loud, quiet, outL, outR);
+        const double linkedGL = peakOf(outL, 24000) / 0.5;
+        const double linkedGR = peakOf(outR, 24000) / 0.05;
+        QVERIFY2(std::abs(linkedGL - linkedGR) < 1e-4,
+                 qPrintable(QString("linked gL=%1 gR=%2").arg(linkedGL).arg(linkedGR)));
     }
 
     void balanceTurnsOneSideDown() {

@@ -528,8 +528,10 @@ int run(const QStringList &argv) {
             return 0;
         }
         out(QStringLiteral("preset   %1%2").arg(state.value("preset").toString(), state.value("dirty").toBool() ? " (edited)" : ""));
-        out(QStringLiteral("eq       %1%2").arg(state.value("bypass").toBool() ? "bypassed" : "active",
-                                                state.value("bypassMatch").toBool() ? ", loudness-matched bypass" : ""));
+        const bool bypassed = state.value("bypass").toBool();
+        const bool match = state.value("bypassMatch").toBool();
+        out(QStringLiteral("eq       %1%2").arg(bypassed ? "bypassed" : "active",
+                                                match ? (bypassed ? ", loudness-matched" : ", bypass match armed") : ""));
         out(QStringLiteral("preamp   %1 dB").arg(formatGain(state.value("preamp").toDouble())));
         out(QStringLiteral("channel  %1").arg(state.value("link").toBool() ? "L+R" : state.value("channel").toString()));
         out(QStringLiteral("output   %1").arg(state.value("outputLabel").toString()));

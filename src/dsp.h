@@ -24,18 +24,19 @@ enum class Room { Off, Small, Studio, Hall };
 struct Params {
     double sampleRate = 48000;
     bool eq = true;
-    bool bypassMatch = false;      // match live K-weighted loudness while bypassed
-    float preamp = 1;              // linear gain in front of the biquads
-    float bypassGain = 1;          // fallback linear gain while bypassed before audio arrives
+    bool bypassMatch = false;          // match perceived loudness while bypassed
+    bool linked = true;                // true when left and right curves are identical
+    float preamp = 1;                  // linear gain in front of the biquads
+    float bypassGain[2] = {1, 1};      // static per-channel curve loudness match (linear, <= 1)
     eq::Coefficients coeffs[2][eq::BandCount];
-    float width = 1;               // 0 mono, 1 as is, 2 twice as wide
+    float width = 1;                   // 0 mono, 1 as is, 2 twice as wide
     Room room = Room::Off;
     float balanceLeft = 1, balanceRight = 1;
 };
 
 // Builds Params from the model. Bands are the left and right curves.
 Params makeParams(double sampleRate, bool eqOn, const eq::Bands &left, const eq::Bands &right, double preampDb,
-                  double width, Room room, double balance, bool bypassMatch = false, double bypassGainDb = 0);
+                  double width, Room room, double balance, bool bypassMatch = false);
 
 struct Chain {
     std::vector<std::unique_ptr<plugins::Instance>> instances;
@@ -99,16 +100,20 @@ private:
     double m_z[2][eq::BandCount][2] = {};
     bool m_wasEq = true;
     bool m_wasBypassMatch = false;
-    // Live ITU-R BS.1770 K-weighting filters and gated power meters for
-    // signal-based loudness-matched bypass.
+    // K-weighting filters and slow gated RMS meters for loudness-matched
+    // bypass (applied before the effects, width, room and balance chain).
     eq::Coefficients m_kStage1, m_kStage2;
     double m_kIn[2][2][2] = {};
     double m_kEq[2][2][2] = {};
-    double m_powIn = 0, m_powEq = 0, m_activeSec = 0;
-    float m_matchGain = 1, m_eqMix = 1;
-    bool m_hasCurve = false;
-    float m_lastPreamp = 1;
-    eq::Coefficients m_lastCoeffs[2][eq::BandCount] = {};
+    double m_powIn[2] = {0, 0}, m_powEq[2] = {0, 0}, m_activeSec[2] = {0, 0};
+    float m_heldTrim[2] = {1, 1};
+    float m_matchGain[2] = {1, 1};
+    float m_lastBypassGain[2] = {1, 1};
+    bool m_bypassCurveEdited[2] = {false, false};
+    float m_eqMix = 1;
+    float m_dryRampFrom[2] = {1, 1};
+    float m_dryRampTo[2] = {1, 1};
+    float m_dryRampPos = 1;
     // Smoothed gains, so a slider never clicks.
     float m_preamp = 1, m_width = 1, m_balance[2] = {1, 1};
     double m_rate = 0;

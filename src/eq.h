@@ -40,14 +40,18 @@ Coefficients design(const Band &band, double sampleRate);
 double response(const Band &band, double freq, double sampleRate = DisplayRate);
 double response(const Bands &bands, double freq, double sampleRate = DisplayRate);
 
+// ITU-R BS.1770-4 K-weighting biquads at any sample rate: high-shelf
+// pre-filter followed by the RLB high-pass.
+void kWeighting(double sampleRate, Coefficients &stage1, Coefficients &stage2);
+
 // The cut that keeps the loudest point of either channel's curve at 0 dB,
 // rounded the way the window shows it: up to the next half decibel.
 double autoPreamp(const Bands &left, const Bands &right);
 
-// The flat gain in dB that matches the K-weighted loudness of the equalized
-// curve (with preampDb applied) on a program spectrum, used as the initial
-// fallback for loudness-matched bypass before live audio is measured.
-double bypassGain(const Bands &left, const Bands &right, double preampDb);
+// The flat gain in dB (<= 0) that matches the K-weighted loudness of a
+// channel's equalized curve (with preampDb applied) on an IEC 60268-1
+// program spectrum at sampleRate.
+double bypassGain(const Bands &bands, double preampDb, double sampleRate = DisplayRate);
 
 // Bass, mid and treble: weighted averages over the bands, and the shift that
 // moves one of them to a new value.

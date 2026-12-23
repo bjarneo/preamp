@@ -285,9 +285,8 @@ void Daemon::pushDsp() {
     const double rate = m_engine.sampleRate() > 0 ? m_engine.sampleRate() : 48000;
     const eq::Bands &right = m_link ? m_left : m_right;
     const double preamp = eq::autoPreamp(m_left, right);
-    const double bypassGain = m_bypassMatch ? eq::bypassGain(m_left, right, preamp) : 0.0;
     m_processor.post(dsp::makeParams(rate, !m_bypass, m_left, right, preamp, m_width / 100, m_room,
-                                     m_balance, m_bypassMatch, bypassGain));
+                                     m_balance, m_bypassMatch));
 }
 
 void Daemon::rebuildChain() {

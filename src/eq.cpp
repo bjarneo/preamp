@@ -21,11 +21,35 @@ const double MacroWeights[3][BandCount] = {
     {0, 0, 0, 0, 0, 0, .15, .5, .85, 1},
 };
 
-// ITU-R BS.1770-4 K-weighting biquads at 48 kHz (DisplayRate):
-// high-shelf pre-filter followed by the RLB high-pass.
-const Coefficients KStage1{1.53512485958697, -2.69169618940638, 1.19839281085285,
-                           -1.69065929318241, 0.73248077421585};
-const Coefficients KStage2{1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621};
+// IEC 60268-1 Table 2 simulated programme signal relative power per
+// constant-percentage bandwidth (dB relative to 100 Hz - 1 kHz).
+struct SpectrumPoint {
+    double logFreq;
+    double db;
+};
+
+double programWeight(double logFreq) {
+    static const SpectrumPoint table[] = {
+        {std::log10(20.0), -12.0},    {std::log10(31.5), -5.8},  {std::log10(40.0), -3.0},
+        {std::log10(50.0), -1.4},     {std::log10(63.0), -0.6},  {std::log10(80.0), -0.2},
+        {std::log10(100.0), 0.0},     {std::log10(1000.0), 0.0}, {std::log10(2000.0), -1.0},
+        {std::log10(4000.0), -3.7},   {std::log10(8000.0), -9.4}, {std::log10(16000.0), -18.0},
+        {std::log10(20000.0), -21.0},
+    };
+    constexpr int count = int(sizeof(table) / sizeof(table[0]));
+    if (logFreq <= table[0].logFreq)
+        return std::pow(10.0, table[0].db / 10.0);
+    if (logFreq >= table[count - 1].logFreq)
+        return std::pow(10.0, table[count - 1].db / 10.0);
+    for (int i = 1; i < count; ++i) {
+        if (logFreq <= table[i].logFreq) {
+            const double t = (logFreq - table[i - 1].logFreq) / (table[i].logFreq - table[i - 1].logFreq);
+            const double db = table[i - 1].db + (table[i].db - table[i - 1].db) * t;
+            return std::pow(10.0, db / 10.0);
+        }
+    }
+    return 1.0;
+}
 
 double roundTenth(double v) { return std::round(v * 10) / 10; }
 
@@ -103,6 +127,35 @@ double response(const Bands &bands, double freq, double sampleRate) {
     return sum;
 }
 
+void kWeighting(double sampleRate, Coefficients &stage1, Coefficients &stage2) {
+    const double sr = std::clamp(sampleRate, 8000.0, 192000.0);
+    {
+        constexpr double f0 = 1681.974450955533;
+        constexpr double gainDb = 3.999843853973347;
+        constexpr double q = 0.7071752369554196;
+        const double k = std::tan(M_PI * f0 / sr);
+        const double vh = std::pow(10.0, gainDb / 20.0);
+        const double vb = std::pow(vh, 0.4996667741545416);
+        const double a0 = 1.0 + k / q + k * k;
+        stage1.b0 = (vh + vb * k / q + k * k) / a0;
+        stage1.b1 = 2.0 * (k * k - vh) / a0;
+        stage1.b2 = (vh - vb * k / q + k * k) / a0;
+        stage1.a1 = 2.0 * (k * k - 1.0) / a0;
+        stage1.a2 = (1.0 - k / q + k * k) / a0;
+    }
+    {
+        constexpr double f0 = 38.13547087602444;
+        constexpr double q = 0.5003270373238773;
+        const double k = std::tan(M_PI * f0 / sr);
+        const double a0 = 1.0 + k / q + k * k;
+        stage2.b0 = 1.0 / a0;
+        stage2.b1 = -2.0 / a0;
+        stage2.b2 = 1.0 / a0;
+        stage2.a1 = 2.0 * (k * k - 1.0) / a0;
+        stage2.a2 = (1.0 - k / q + k * k) / a0;
+    }
+}
+
 double autoPreamp(const Bands &left, const Bands &right) {
     // A dense sweep plus every band centre, so a narrow peak between two sweep
     // points still counts.
@@ -120,39 +173,62 @@ double autoPreamp(const Bands &left, const Bands &right) {
     return cut == 0 ? 0 : cut;
 }
 
-double bypassGain(const Bands &left, const Bands &right, double preampDb) {
-    QVector<Coefficients> lc, rc;
-    lc.reserve(left.size());
-    rc.reserve(right.size());
-    for (const Band &b : left)
+double bypassGain(const Bands &bands, double preampDb, double sampleRate) {
+    const double sr = std::clamp(sampleRate > 0 ? sampleRate : DisplayRate, 8000.0, 192000.0);
+    QVector<Coefficients> coeffs;
+    coeffs.reserve(bands.size());
+    for (const Band &b : bands)
         if (std::abs(b.gain) >= 1e-3)
-            lc << design(b, DisplayRate);
-    for (const Band &b : right)
-        if (std::abs(b.gain) >= 1e-3)
-            rc << design(b, DisplayRate);
-    if (lc.isEmpty() && rc.isEmpty()) {
+            coeffs << design(b, sr);
+    if (coeffs.isEmpty()) {
         const double db = std::min(0.0, preampDb);
         return std::abs(db) < 1e-9 ? 0 : db;
     }
 
-    // Uniform log-frequency spacing models pink noise; a 40 Hz high-pass and
-    // 1.5 kHz low-pass approximate real program material (IEC 60268-1),
-    // weighted by ITU-R BS.1770 K-weighting for perceived loudness.
+    Coefficients k1, k2;
+    kWeighting(sr, k1, k2);
+
+    // Log-frequency grid (pink-noise measure) plus every active band centre
+    // so narrow high-Q peaks are resolved, integrated with the trapezoidal rule
+    // so extra grid points never bias the weighting.
+    const double maxF = std::min(MaxFreq, sr * 0.49);
+    const double logTop = std::log10(maxF);
+    QVector<double> logFreqs;
+    logFreqs.reserve(401 + bands.size());
+    for (int i = 0; i <= 400; ++i)
+        logFreqs << LogMin + i / 400.0 * (logTop - LogMin);
+    for (const Band &b : bands) {
+        if (std::abs(b.gain) >= 1e-3 && b.freq >= MinFreq && b.freq <= maxF)
+            logFreqs << std::log10(b.freq);
+    }
+    std::sort(logFreqs.begin(), logFreqs.end());
+
     const double prePower = std::pow(10.0, preampDb / 10.0);
+    auto sampleAt = [&](double logF, double &wOut, double &pOut) {
+        const double f = std::pow(10.0, logF);
+        wOut = programWeight(logF) * magnitudeSquared(k1, f, sr) * magnitudeSquared(k2, f, sr);
+        double p = prePower;
+        for (const Coefficients &c : coeffs)
+            p *= magnitudeSquared(c, f, sr);
+        pOut = p;
+    };
+
     double weighted = 0, weightSum = 0;
-    for (int i = 0; i <= 400; ++i) {
-        const double f = std::pow(10.0, LogMin + i / 400.0 * (LogMax - LogMin));
-        const double rLow = f / 40.0;
-        const double rHigh = f / 1500.0;
-        const double program = (rLow * rLow * rLow * rLow / (1.0 + rLow * rLow * rLow * rLow)) / (1.0 + rHigh * rHigh);
-        const double w = program * magnitudeSquared(KStage1, f, DisplayRate) * magnitudeSquared(KStage2, f, DisplayRate);
-        double pL = prePower, pR = prePower;
-        for (const Coefficients &c : lc)
-            pL *= magnitudeSquared(c, f, DisplayRate);
-        for (const Coefficients &c : rc)
-            pR *= magnitudeSquared(c, f, DisplayRate);
-        weighted += w * 0.5 * (pL + pR);
-        weightSum += w;
+    double prevLog = logFreqs.first();
+    double prevW = 0, prevP = 0;
+    sampleAt(prevLog, prevW, prevP);
+    for (int i = 1; i < logFreqs.size(); ++i) {
+        const double logF = logFreqs[i];
+        const double dLog = logF - prevLog;
+        if (dLog < 1e-9)
+            continue;
+        double w = 0, p = 0;
+        sampleAt(logF, w, p);
+        weighted += 0.5 * (prevW * prevP + w * p) * dLog;
+        weightSum += 0.5 * (prevW + w) * dLog;
+        prevLog = logF;
+        prevW = w;
+        prevP = p;
     }
     if (weightSum <= 0 || weighted <= 0)
         return 0;
