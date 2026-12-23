@@ -53,6 +53,9 @@ public:
     Q_INVOKABLE void loadPlugins();
     Q_INVOKABLE double response(const QVariantList &bands, double freq) const;
     Q_INVOKABLE double bandResponse(const QVariantMap &band, double freq) const;
+    // Renders the current chain into a new file. Empty on success, or the
+    // error the dialog shows. The device volume is not part of the chain.
+    Q_INVOKABLE QString exportFile(const QString &input, const QString &output, bool notifyError = false);
 
 signals:
     void connectedChanged();
@@ -97,4 +100,5 @@ private:
     int m_libraryRevision = -1;
     QString m_notice;
     QTimer m_noticeTimer;
+    bool m_exporting = false;
 };

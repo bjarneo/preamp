@@ -2,6 +2,7 @@
 
 #include "daemon.h"
 #include "ipc.h"
+#include "render.h"
 #include "translator.h"
 
 #include <QCoreApplication>
@@ -19,6 +20,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QEventLoop>
+#include <cmath>
 #include <csignal>
 #include <optional>
 #include <cstdio>
@@ -34,7 +36,7 @@ namespace {
 const QStringList Commands{"daemon", "status", "watch", "preset", "presets", "save", "delete", "search", "autoeq",
                            "pin", "unpin", "bypass", "bands", "band", "tone", "channel", "output", "outputs",
                            "volume", "balance", "width", "room", "apps", "app", "plugins", "plugin", "rules",
-                           "rule", "shell", "skill", "help", "--help", "-h", "version", "--version"};
+                           "rule", "export", "render", "shell", "skill", "help", "--help", "-h", "version", "--version"};
 
 void out(const QString &text) {
     std::fputs(qPrintable(text + "\n"), stdout);
@@ -391,6 +393,61 @@ void onSignal(int) {
 
 bool handles(const QString &command) { return Commands.contains(command); }
 
+QString peakText(double linear) {
+    if (!(linear > 1e-8))
+        return QStringLiteral("-inf dB");
+    const double db = 20 * std::log10(linear);
+    const QString sign = db > 0.04 ? "+" : db < -0.04 ? "-" : "";
+    return sign + QString::number(std::abs(db), 'f', 1) + QStringLiteral(" dB");
+}
+
+// The chain is read from the service. The samples are rendered here, so a
+// long file does not block the audio thread.
+int exportChain(ipc::Client &client, const QJsonObject &state, const QString &input, const QString &output, bool json) {
+    render::Settings settings = render::fromState(state);
+    const QString controls = render::loadOverrides(settings, [&](int index) {
+        return client.request({{"cmd", "pluginParams"}, {"i", index}});
+    });
+    if (!controls.isEmpty()) {
+        if (json)
+            out(pretty(QJsonObject{{"ok", false}, {"error", controls}}));
+        else
+            err(controls);
+        return 1;
+    }
+    const render::Report report = render::file(input, output, settings);
+    if (json) {
+        QJsonObject o{{"ok", report.ok},
+                      {"input", input},
+                      {"output", output},
+                      {"rate", report.sampleRate},
+                      {"channels", report.channels},
+                      {"frames", double(report.frames)},
+                      {"peak", report.peak},
+                      {"headroom", report.headroomDb},
+                      {"format", report.format}};
+        if (!report.ok)
+            o.insert("error", report.error);
+        out(pretty(o));
+    }
+    if (!report.ok) {
+        if (!json)
+            err(report.error);
+        return 1;
+    }
+    if (!json) {
+        const QString trim = report.headroomDb > 0.05 ? QStringLiteral(", trimmed %1 dB to fit").arg(QString::number(report.headroomDb, 'f', 1))
+                                                       : QString();
+        out(QStringLiteral("Exported %1").arg(QFileInfo(output).fileName()));
+        out(QStringLiteral("%1 Hz, %2 ch, %3 frames, peak %4%5")
+                .arg(report.sampleRate)
+                .arg(report.channels)
+                .arg(report.frames)
+                .arg(peakText(report.peak), trim));
+    }
+    return 0;
+}
+
 void printHelp() {
     out(QStringLiteral(
         "preamp: system audio equalizer for Omarchy\n"
@@ -440,6 +497,10 @@ void printHelp() {
         "  preamp plugin params N              list the controls of effect N\n"
         "  preamp plugin set N NAME VALUE|default\n"
         "                                      set a control of effect N, or reset it\n"
+        "\n"
+        "File:\n"
+        "  preamp export INPUT OUTPUT          apply the current chain to a file\n"
+        "  preamp render INPUT OUTPUT          same as export\n"
         "\n"
         "Rules:\n"
         "  preamp rules                        list the pins and the auto-switch rules\n"
@@ -514,12 +575,19 @@ int run(const QStringList &argv) {
         }
         return installSkill(json);
     }
+    if ((command == "export" || command == "render") && args.size() != 3) {
+        err("usage: preamp export INPUT OUTPUT");
+        return 1;
+    }
 
     ipc::Client client;
     if (!connectDaemon(client))
         return 1;
     auto send = [&](const QJsonObject &m) { return client.request(m); };
     const QJsonObject state = send({{"cmd", "state"}}).value("state").toObject();
+
+    if (command == "export" || command == "render")
+        return exportChain(client, state, args.value(1), args.value(2), json);
 
     if (command == "status") {
         if (json) {

@@ -290,14 +290,13 @@ void Processor::block(const float *const in[2], float *const out[2], uint32_t fr
         m_width = p->width;
     }
 
-    static thread_local Room room = Room::Off;
-    if (p->room != room) {
-        if (room == Room::Off)
+    if (p->room != m_applied) {
+        if (m_applied == Room::Off)
             m_reverb->clear();
-        room = p->room;
-        m_reverb->setRoom(room);
+        m_applied = p->room;
+        m_reverb->setRoom(m_applied);
     }
-    if (room != Room::Off)
+    if (m_applied != Room::Off)
         m_reverb->process(a[0], a[1], frames);
 
     const float targets[2] = {p->balanceLeft, p->balanceRight};

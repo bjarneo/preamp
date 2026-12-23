@@ -13,6 +13,8 @@ preamp is one binary. `preamp daemon` is the audio service, `preamp` is the wind
 
 The sink and the output stream run in the same PipeWire cycle, so preamp does not add a cycle of latency.
 
+`preamp export` reads an audio file and runs it through this same processor, with the chain the service is playing. The window does it too, with `e`. The device volume is not part of the chain. See [Command line](command-line.md#export-a-file).
+
 ## Outputs and the default sink
 
 - When you select an output in the Omarchy audio panel, preamp plays into that output and stays the default.

@@ -1,6 +1,6 @@
 # Development
 
-preamp is C++ and Qt Quick in one binary. The daemon uses `libpipewire` and `lilv`. You build it with `qmake6` and `make`.
+preamp is C++ and Qt Quick in one binary. The daemon uses `libpipewire` and `lilv`. Exporting a file uses `libsndfile`. You build it with `qmake6` and `make`.
 
 ## Build and test
 
@@ -24,6 +24,7 @@ The tests compile the sources in `src/` directly and need no display. Two tests 
 | `src/daemon.cpp` | The service: presets, outputs, rules, plugins and the socket commands |
 | `src/pwengine.cpp` | The PipeWire sink, the output stream and the graph |
 | `src/dsp.cpp`, `src/eq.cpp` | The audio processing, the filters and the built-in presets |
+| `src/render.cpp` | Offline export through that same processor |
 | `src/plugins.cpp` | The LV2 and LADSPA hosts |
 | `src/autoeq.cpp` | The AutoEq index and the profile download |
 | `src/ipc.cpp` | The socket server and client |
@@ -41,6 +42,8 @@ Every action of the window must also work from scripts. When you add an action:
 2. Add a command that sends it in `src/cli.cpp`, and add the command to `printHelp()`.
 3. Describe the command in [Command line](command-line.md) and [Socket protocol](ipc.md).
 4. Run `bin/test`.
+
+Export renders in the command and in the window. It reads the chain from the service and writes the file itself, so the audio thread stays free. It adds no socket command.
 
 ## Add a string
 

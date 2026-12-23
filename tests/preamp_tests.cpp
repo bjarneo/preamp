@@ -1,10 +1,14 @@
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <cfloat>
 #include <cmath>
+#include <sndfile.h>
+#include <vector>
 
 #include "analyzer.h"
 #include "autoeq.h"
@@ -13,6 +17,7 @@
 #include "eq.h"
 #include "graph.h"
 #include "plugins.h"
+#include "render.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -48,6 +53,119 @@ double peakOf(const std::vector<float> &v, size_t from) {
     for (size_t i = from; i < v.size(); ++i)
         peak = std::max(peak, double(std::abs(v[i])));
     return peak;
+}
+
+bool writeWav(const QString &path, const std::vector<float> &interleaved, int channels, int rate) {
+    SF_INFO info{};
+    info.samplerate = rate;
+    info.channels = channels;
+    info.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
+    SNDFILE *file = sf_open(QFile::encodeName(path).constData(), SFM_WRITE, &info);
+    if (!file)
+        return false;
+    const sf_count_t frames = sf_count_t(interleaved.size() / channels);
+    const bool ok = sf_writef_float(file, interleaved.data(), frames) == frames && sf_close(file) == 0;
+    return ok;
+}
+
+struct Wav {
+    std::vector<float> samples;
+    int rate = 0;
+    int channels = 0;
+    bool ok = false;
+};
+
+Wav readWav(const QString &path) {
+    Wav wav;
+    SF_INFO info{};
+    SNDFILE *file = sf_open(QFile::encodeName(path).constData(), SFM_READ, &info);
+    if (!file)
+        return wav;
+    wav.rate = info.samplerate;
+    wav.channels = info.channels;
+    wav.samples.resize(size_t(info.frames) * info.channels);
+    const sf_count_t got = sf_readf_float(file, wav.samples.data(), info.frames);
+    wav.ok = sf_close(file) == 0 && got == info.frames;
+    return wav;
+}
+
+// The same prime and block size as render::file, so a mismatch here is a
+// drift between the file and the live processor.
+std::vector<float> throughProcessor(const std::vector<float> &interleaved, int channels, int rate, const render::Settings &settings) {
+    dsp::Processor processor;
+    processor.post(dsp::makeParams(rate, settings.eq, settings.left, settings.right, eq::autoPreamp(settings.left, settings.right),
+                                   settings.width / 100.0, settings.room, settings.balance));
+    const uint32_t block = render::BlockFrames;
+    std::vector<float> inL(block), inR(block), outL(block), outR(block);
+    const float *silent[2] = {inL.data(), inR.data()};
+    float *primed[2] = {outL.data(), outR.data()};
+    processor.process(silent, primed, block);
+
+    std::vector<float> out(interleaved.size());
+    const int frames = int(interleaved.size() / channels);
+    for (int at = 0; at < frames;) {
+        const uint32_t count = uint32_t(std::min(int(block), frames - at));
+        for (uint32_t i = 0; i < count; ++i) {
+            if (channels == 1)
+                inL[i] = inR[i] = interleaved[at + i];
+            else {
+                inL[i] = interleaved[(at + i) * channels];
+                inR[i] = interleaved[(at + i) * channels + 1];
+            }
+        }
+        const float *src[2] = {inL.data(), inR.data()};
+        float *dst[2] = {outL.data(), outR.data()};
+        processor.process(src, dst, count);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (channels == 1)
+                out[at + i] = 0.5f * (outL[i] + outR[i]);
+            else {
+                out[(at + i) * channels] = outL[i];
+                out[(at + i) * channels + 1] = outR[i];
+                for (int c = 2; c < channels; ++c)
+                    out[(at + i) * channels + c] = interleaved[(at + i) * channels + c];
+            }
+        }
+        at += int(count);
+    }
+    return out;
+}
+
+QString sampleMismatch(const std::vector<float> &got, const std::vector<float> &want) {
+    if (got.size() != want.size())
+        return QStringLiteral("length %1 vs %2").arg(got.size()).arg(want.size());
+    for (size_t i = 0; i < got.size(); ++i)
+        if (got[i] != want[i])
+            return QStringLiteral("sample %1: got %2 want %3").arg(i).arg(got[i]).arg(want[i]);
+    return {};
+}
+
+double channelRms(const std::vector<float> &interleaved, int channels, int channel, size_t fromFrame) {
+    double sum = 0;
+    int n = 0;
+    const size_t frames = interleaved.size() / size_t(channels);
+    for (size_t i = fromFrame; i < frames; ++i) {
+        const double v = interleaved[i * channels + channel];
+        sum += v * v;
+        ++n;
+    }
+    return n ? std::sqrt(sum / n) : 0;
+}
+
+std::vector<float> stereoTone(double freq, double left, double right, int frames, int rate) {
+    std::vector<float> out(size_t(frames) * 2);
+    for (int i = 0; i < frames; ++i) {
+        const double w = 2 * M_PI * freq * i / rate;
+        out[size_t(i) * 2] = float(left * std::sin(w));
+        out[size_t(i) * 2 + 1] = float(right * std::sin(w + (left == right ? 0 : 0.4)));
+    }
+    return out;
+}
+
+render::Settings chain(eq::Bands bands) {
+    render::Settings s;
+    s.left = s.right = bands;
+    return s;
 }
 
 } // namespace
@@ -505,6 +623,430 @@ private slots:
         QVERIFY(svg.contains("x=\"56\" y=\"18\" width=\"28\" height=\"64\""));
         QVERIFY(!svg.contains("rx="));
         QVERIFY(brand::iconSvg(Qt::black, Qt::gray, Qt::white, true).contains("rx=\"22\""));
+    }
+
+    void exportSettingsFollowTheDaemonState() {
+        eq::Bands bands = eq::flat();
+        bands[5].gain = 3;
+        const QJsonObject state{{"bypass", true},
+                                {"link", false},
+                                {"width", 80},
+                                {"balance", -15},
+                                {"room", "hall"},
+                                {"bands", QJsonObject{{"L", eq::toJson(bands)}, {"R", eq::toJson(eq::flat())}}},
+                                {"plugins", QJsonArray{QJsonObject{{"id", "lv2:http://example.invalid/eq"}, {"on", true}},
+                                                       QJsonObject{{"id", "lv2:http://example.invalid/off"}, {"on", false}}}}};
+        render::Settings settings = render::fromState(state);
+        QCOMPARE(settings.eq, false);
+        QCOMPARE(settings.width, 80.0);
+        QCOMPARE(settings.balance, -15.0);
+        QCOMPARE(settings.room, dsp::Room::Hall);
+        QCOMPARE(settings.left[5].gain, 3.0);
+        QCOMPARE(settings.right[5].gain, 0.0);
+        QCOMPARE(settings.effects.size(), 2);
+
+        const QString error = render::loadOverrides(settings, [](int index) {
+            if (index != 0)
+                return QJsonObject{{"ok", false}, {"error", "asked for an effect that is off"}};
+            return QJsonObject{{"ok", true},
+                               {"params", QJsonArray{QJsonObject{{"symbol", "gain"}, {"value", 2.5}, {"default", 1.0}},
+                                                     QJsonObject{{"symbol", "mix"}, {"value", 1.0}, {"default", 1.0}}}}};
+        });
+        QVERIFY(error.isEmpty());
+        QCOMPARE(settings.effects[0].values.value("gain"), 2.5f);
+        QVERIFY(!settings.effects[0].values.contains("mix"));
+    }
+
+    void offlineFlatIsTheInput() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const auto tone = stereoTone(440, 0.5, 0.25, 1500, rate);
+        const QString in = dir.filePath("in.wav");
+        const QString out = dir.filePath("out.wav");
+        QVERIFY(writeWav(in, tone, 2, rate));
+        const render::Report report = render::file(in, out, chain(eq::flat()));
+        QVERIFY2(report.ok, qPrintable(report.error));
+        QCOMPARE(report.sampleRate, rate);
+        QCOMPARE(report.channels, 2);
+        QCOMPARE(report.frames, qint64(1500));
+        QCOMPARE(report.headroomDb, 0.0);
+        QCOMPARE(report.format, QString("wav"));
+        const Wav wav = readWav(out);
+        QVERIFY(wav.ok);
+        QVERIFY2(sampleMismatch(wav.samples, tone).isEmpty(), qPrintable(sampleMismatch(wav.samples, tone)));
+
+        std::vector<float> mono(1500);
+        for (int i = 0; i < 1500; ++i)
+            mono[size_t(i)] = float(0.4 * std::sin(2 * M_PI * 220 * i / rate));
+        const QString monoIn = dir.filePath("mono.wav");
+        const QString monoOut = dir.filePath("mono-out.wav");
+        QVERIFY(writeWav(monoIn, mono, 1, 44100));
+        const render::Report monoReport = render::file(monoIn, monoOut, chain(eq::flat()));
+        QVERIFY2(monoReport.ok, qPrintable(monoReport.error));
+        QCOMPARE(monoReport.sampleRate, 44100);
+        QCOMPARE(monoReport.channels, 1);
+        const Wav back = readWav(monoOut);
+        QVERIFY(back.ok);
+        QCOMPARE(back.rate, 44100);
+        QCOMPARE(back.channels, 1);
+        QVERIFY2(sampleMismatch(back.samples, mono).isEmpty(), qPrintable(sampleMismatch(back.samples, mono)));
+    }
+
+    void offlineMatchesTheLiveProcessor() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        eq::Bands bands = eq::flat();
+        bands[5].gain = 9;
+        bands[5].q = 1.41;
+        const render::Settings settings = chain(bands);
+        const int rate = 48000;
+        const auto tone = stereoTone(1000, 0.2, -0.15, 3000, rate);
+        const QString in = dir.filePath("in.wav");
+        const QString out = dir.filePath("out.wav");
+        QVERIFY(writeWav(in, tone, 2, rate));
+        const render::Report report = render::file(in, out, settings);
+        QVERIFY2(report.ok, qPrintable(report.error));
+        const Wav wav = readWav(out);
+        QVERIFY(wav.ok);
+        const QString drift = sampleMismatch(wav.samples, throughProcessor(tone, 2, rate, settings));
+        QVERIFY2(drift.isEmpty(), qPrintable(drift));
+
+        const render::Report again = render::file(in, dir.filePath("again.wav"), settings);
+        QVERIFY2(again.ok, qPrintable(again.error));
+        const Wav second = readWav(dir.filePath("again.wav"));
+        QVERIFY(second.ok);
+        const QString rerun = sampleMismatch(second.samples, wav.samples);
+        QVERIFY2(rerun.isEmpty(), qPrintable(rerun));
+    }
+
+    void offlineFiltersMatchTheCurve() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const int frames = 24000;
+        const size_t settle = 8000;
+
+        auto level = [&](const eq::Bands &bands, double freq) {
+            const QString in = dir.filePath(QString("in-%1.wav").arg(freq));
+            const QString out = dir.filePath(QString("out-%1-%2.wav").arg(bands[2].freq).arg(freq));
+            const auto tone = stereoTone(freq, 0.25, 0.25, frames, rate);
+            if (!writeWav(in, tone, 2, rate))
+                return QStringLiteral("could not write %1").arg(in);
+            const render::Report report = render::file(in, out, chain(bands));
+            if (!report.ok)
+                return report.error;
+            const Wav wav = readWav(out);
+            if (!wav.ok)
+                return QStringLiteral("could not read %1").arg(out);
+            const double inRms = channelRms(tone, 2, 0, settle);
+            const double outRms = channelRms(wav.samples, 2, 0, settle);
+            if (!(inRms > 0) || !(outRms > 0))
+                return QStringLiteral("silent at %1 Hz").arg(freq);
+            const double got = 20 * std::log10(outRms / inRms);
+            const double expected = eq::response(bands, freq, rate) + eq::autoPreamp(bands, bands);
+            if (std::abs(got - expected) >= 0.4)
+                return QStringLiteral("%1 Hz: got %2 dB, curve says %3 dB").arg(freq).arg(got).arg(expected);
+            return QString();
+        };
+
+        eq::Bands highpass = eq::flat();
+        highpass[2].type = eq::FilterType::LowShelf;
+        highpass[2].freq = 200;
+        highpass[2].gain = -12;
+        highpass[2].q = 0.71;
+        QVERIFY2(level(highpass, 40).isEmpty(), qPrintable(level(highpass, 40)));
+        QVERIFY2(level(highpass, 6000).isEmpty(), qPrintable(level(highpass, 6000)));
+
+        eq::Bands lowpass = eq::flat();
+        lowpass[8].type = eq::FilterType::HighShelf;
+        lowpass[8].freq = 4000;
+        lowpass[8].gain = -12;
+        lowpass[8].q = 0.71;
+        QVERIFY2(level(lowpass, 200).isEmpty(), qPrintable(level(lowpass, 200)));
+        QVERIFY2(level(lowpass, 12000).isEmpty(), qPrintable(level(lowpass, 12000)));
+
+        eq::Bands boost = eq::flat();
+        boost[5].gain = 12;
+        QVERIFY2(level(boost, 1000).isEmpty(), qPrintable(level(boost, 1000)));
+        QVERIFY2(level(boost, 100).isEmpty(), qPrintable(level(boost, 100)));
+    }
+
+    void offlineBalanceIsSettledFromTheFirstSample() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const auto tone = stereoTone(440, 0.5, 0.5, 512, rate);
+        const QString in = dir.filePath("in.wav");
+        const QString out = dir.filePath("out.wav");
+        QVERIFY(writeWav(in, tone, 2, rate));
+        render::Settings settings = chain(eq::flat());
+        settings.balance = 100;
+        const render::Report report = render::file(in, out, settings);
+        QVERIFY2(report.ok, qPrintable(report.error));
+        const Wav wav = readWav(out);
+        QVERIFY(wav.ok);
+        for (int i = 0; i < 64; ++i) {
+            QVERIFY2(std::abs(wav.samples[size_t(i) * 2]) < 1e-6, qPrintable(QString::number(wav.samples[size_t(i) * 2])));
+            QVERIFY(std::abs(wav.samples[size_t(i) * 2 + 1] - tone[size_t(i) * 2 + 1]) < 1e-6);
+        }
+    }
+
+    void offlineLeavesExtraChannelsAlone() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const int frames = 2048;
+        std::vector<float> tone(size_t(frames) * 3);
+        for (int i = 0; i < frames; ++i) {
+            const float s = float(0.3 * std::sin(2 * M_PI * 300 * i / rate));
+            tone[size_t(i) * 3] = s;
+            tone[size_t(i) * 3 + 1] = s;
+            tone[size_t(i) * 3 + 2] = 0.2f;
+        }
+        eq::Bands bands = eq::flat();
+        bands[2].type = eq::FilterType::LowShelf;
+        bands[2].freq = 500;
+        bands[2].gain = -12;
+        bands[2].q = 0.71;
+        const QString in = dir.filePath("in.wav");
+        const QString out = dir.filePath("out.wav");
+        QVERIFY(writeWav(in, tone, 3, rate));
+        const render::Report report = render::file(in, out, chain(bands));
+        QVERIFY2(report.ok, qPrintable(report.error));
+        QCOMPARE(report.channels, 3);
+        const Wav wav = readWav(out);
+        QVERIFY(wav.ok);
+        QCOMPARE(wav.channels, 3);
+        bool filtered = false;
+        for (int i = 1000; i < frames; ++i) {
+            QCOMPARE(wav.samples[size_t(i) * 3 + 2], 0.2f);
+            if (wav.samples[size_t(i) * 3] != tone[size_t(i) * 3])
+                filtered = true;
+        }
+        QVERIFY(filtered);
+    }
+
+    void offlineTrimsIntegerPeaks() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const int frames = 2048;
+        std::vector<float> side(size_t(frames) * 2);
+        for (int i = 0; i < frames; ++i) {
+            const float s = float(0.75 * std::sin(2 * M_PI * 440 * i / rate));
+            side[size_t(i) * 2] = s;
+            side[size_t(i) * 2 + 1] = -s;
+        }
+        const QString in = dir.filePath("in.wav");
+        QVERIFY(writeWav(in, side, 2, rate));
+        render::Settings settings = chain(eq::flat());
+        settings.width = 200;
+
+        const QString wavOut = dir.filePath("wide.wav");
+        const render::Report wide = render::file(in, wavOut, settings);
+        QVERIFY2(wide.ok, qPrintable(wide.error));
+        QVERIFY(wide.peak > 1.4);
+        QVERIFY(wide.peak < 1.51);
+        QCOMPARE(wide.headroomDb, 0.0);
+        const Wav kept = readWav(wavOut);
+        QVERIFY(kept.ok);
+        QVERIFY(peakOf(kept.samples, 0) > 1.4);
+
+        const QString flacOut = dir.filePath("wide.flac");
+        const render::Report flac = render::file(in, flacOut, settings);
+        QVERIFY2(flac.ok, qPrintable(flac.error));
+        QVERIFY(flac.headroomDb > 3.0);
+        QVERIFY(flac.headroomDb < 4.0);
+        const Wav fitted = readWav(flacOut);
+        QVERIFY(fitted.ok);
+        QVERIFY(peakOf(fitted.samples, 0) <= 1.0);
+        QVERIFY(peakOf(fitted.samples, 0) > 0.99);
+    }
+
+    void offlineRejectsABadFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString kept = dir.filePath("keep.wav");
+        QFile decoy(kept);
+        QVERIFY(decoy.open(QIODevice::WriteOnly));
+        decoy.write("keep");
+        decoy.close();
+
+        render::Report missing = render::file(dir.filePath("no-such.wav"), dir.filePath("out.wav"), chain(eq::flat()));
+        QVERIFY(!missing.ok);
+        QVERIFY(missing.error.contains("could not open"));
+        QVERIFY(!QFile::exists(dir.filePath("out.wav")));
+
+        const QString text = dir.filePath("notes.txt");
+        write(text, "not audio");
+        render::Report junk = render::file(text, kept, chain(eq::flat()));
+        QVERIFY(!junk.ok);
+        QVERIFY(!junk.error.isEmpty());
+        QFile still(kept);
+        QVERIFY(still.open(QIODevice::ReadOnly));
+        QCOMPARE(still.readAll(), QByteArray("keep"));
+        QVERIFY(!QFile::exists(dir.filePath(".keep.wav.preamp-partial")));
+
+        QVERIFY(writeWav(dir.filePath("tone.wav"), stereoTone(440, 0.2, 0.2, 64, 48000), 2, 48000));
+        render::Report badType = render::file(dir.filePath("tone.wav"), dir.filePath("out.txt"), chain(eq::flat()));
+        QVERIFY(!badType.ok);
+        QVERIFY(badType.error.contains("unsupported"));
+
+        render::Report same = render::file(dir.filePath("tone.wav"), dir.filePath("tone.wav"), chain(eq::flat()));
+        QVERIFY(!same.ok);
+        QVERIFY(same.error.contains("same file"));
+
+        render::Settings broken = chain(eq::flat());
+        broken.effects.append(render::Effect{QStringLiteral("lv2:http://example.invalid/nope"), true, {}});
+        const QString pluginOut = dir.filePath("plugin.wav");
+        render::Report plugin = render::file(dir.filePath("tone.wav"), pluginOut, broken);
+        QVERIFY(!plugin.ok);
+        QVERIFY(plugin.error.contains("not installed"));
+        QVERIFY(!QFile::exists(pluginOut));
+    }
+
+    void offlineRunsTheEffectChain() {
+        const QString id = QStringLiteral("lv2:http://lsp-plug.in/plugins/lv2/compressor_stereo");
+        if (!plugins::Catalog::shared().find(id, nullptr))
+            QSKIP("lsp-plugins-lv2 is not installed");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const auto tone = stereoTone(1000, 0.02, 0.02, 48000, rate);
+        const QString in = dir.filePath("in.wav");
+        QVERIFY(writeWav(in, tone, 2, rate));
+        render::Settings plain = chain(eq::flat());
+        render::Settings pushed = plain;
+        render::Effect effect;
+        effect.id = id;
+        effect.values.insert(QStringLiteral("g_out"), 0.5f);
+        pushed.effects.append(effect);
+        const render::Report dry = render::file(in, dir.filePath("dry.wav"), plain);
+        const render::Report wet = render::file(in, dir.filePath("wet.wav"), pushed);
+        QVERIFY2(dry.ok, qPrintable(dry.error));
+        QVERIFY2(wet.ok, qPrintable(wet.error));
+        const Wav dryWav = readWav(dir.filePath("dry.wav"));
+        const Wav wetWav = readWav(dir.filePath("wet.wav"));
+        QVERIFY(dryWav.ok && wetWav.ok);
+        const double dryPeak = peakOf(dryWav.samples, 24000);
+        const double wetPeak = peakOf(wetWav.samples, 24000);
+        QVERIFY2(std::abs(wetPeak / dryPeak - 0.5) < 0.05, qPrintable(QString("%1 -> %2").arg(dryPeak).arg(wetPeak)));
+    }
+
+    void offlineReadsFlacOggAndMp3() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const int frames = 24000;
+        std::vector<float> tone(size_t(frames), 0.f);
+        for (int i = 0; i < frames; ++i)
+            tone[size_t(i)] = float(0.4 * std::sin(2 * M_PI * 440 * i / rate));
+        auto encode = [&](const QString &path, int format) {
+            SF_INFO info{};
+            info.samplerate = rate;
+            info.channels = 1;
+            info.format = format;
+            SNDFILE *file = sf_open(QFile::encodeName(path).constData(), SFM_WRITE, &info);
+            if (!file)
+                return false;
+            const bool wrote = sf_writef_float(file, tone.data(), frames) == frames;
+            return wrote && sf_close(file) == 0;
+        };
+        QVERIFY(encode(dir.filePath("tone.flac"), SF_FORMAT_FLAC | SF_FORMAT_PCM_24));
+        QVERIFY(encode(dir.filePath("tone.ogg"), SF_FORMAT_OGG | SF_FORMAT_VORBIS));
+        QVERIFY(encode(dir.filePath("tone.mp3"), SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III));
+
+        const render::Report flac = render::file(dir.filePath("tone.flac"), dir.filePath("from-flac.wav"), chain(eq::flat()));
+        QVERIFY2(flac.ok, qPrintable(flac.error));
+        QCOMPARE(flac.sampleRate, rate);
+        QCOMPARE(flac.channels, 1);
+        const Wav decoded = readWav(dir.filePath("tone.flac"));
+        const Wav flacWav = readWav(dir.filePath("from-flac.wav"));
+        QVERIFY(decoded.ok && flacWav.ok);
+        const QString flacDrift = sampleMismatch(flacWav.samples, decoded.samples);
+        QVERIFY2(flacDrift.isEmpty(), qPrintable(flacDrift));
+
+        for (const char *name : {"tone.ogg", "tone.mp3"}) {
+            const QString out = dir.filePath(QString(name) + ".wav");
+            const render::Report report = render::file(dir.filePath(name), out, chain(eq::flat()));
+            QVERIFY2(report.ok, qPrintable(name + QString(": ") + report.error));
+            QCOMPARE(report.sampleRate, rate);
+            QCOMPARE(report.channels, 1);
+            QVERIFY(report.frames > 0);
+            const Wav wav = readWav(out);
+            QVERIFY(wav.ok);
+            QVERIFY2(peakOf(wav.samples, 0) > 0.05, qPrintable(name));
+        }
+    }
+
+    void offlineAppliesBypassAndRoom() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const int frames = 4096;
+        std::vector<float> impulse(size_t(frames) * 2, 0.f);
+        impulse[0] = 0.5f;
+        impulse[1] = 0.5f;
+        const QString in = dir.filePath("impulse.wav");
+        QVERIFY(writeWav(in, impulse, 2, rate));
+
+        eq::Bands cut = eq::flat();
+        cut[5].gain = -12;
+        render::Settings bypassed = chain(cut);
+        bypassed.eq = false;
+        bypassed.balance = -100;
+        const QString bypassOut = dir.filePath("bypass.wav");
+        const render::Report bypassReport = render::file(in, bypassOut, bypassed);
+        QVERIFY2(bypassReport.ok, qPrintable(bypassReport.error));
+        const Wav bypassWav = readWav(bypassOut);
+        QVERIFY(bypassWav.ok);
+        // Bypass skips EQ and preamp, while balance still silences the right side.
+        QVERIFY(std::abs(bypassWav.samples[0] - 0.5f) < 1e-6);
+        QVERIFY(std::abs(bypassWav.samples[1]) < 1e-6);
+
+        render::Settings hall = chain(eq::flat());
+        hall.room = dsp::Room::Hall;
+        const QString hallOut = dir.filePath("hall.wav");
+        QVERIFY2(render::file(in, hallOut, hall).ok, "hall render failed");
+        const Wav hallWav = readWav(hallOut);
+        QVERIFY(hallWav.ok);
+        const double hallTail = peakOf(hallWav.samples, 2000);
+        QVERIFY2(hallTail > 1e-3, qPrintable(QString::number(hallTail)));
+
+        // A second render on the same thread with a different room must configure its own reverb.
+        render::Settings small = chain(eq::flat());
+        small.room = dsp::Room::Small;
+        const QString smallOut = dir.filePath("small.wav");
+        QVERIFY2(render::file(in, smallOut, small).ok, "small room render failed");
+        const Wav smallWav = readWav(smallOut);
+        QVERIFY(smallWav.ok);
+        const double smallTail = peakOf(smallWav.samples, 2000);
+        QVERIFY2(smallTail > 1e-4 && smallTail < hallTail, qPrintable(QString("%1 vs %2").arg(smallTail).arg(hallTail)));
+    }
+
+    void offlineWritesSupportedFormats() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int rate = 48000;
+        const auto tone = stereoTone(440, 0.4, 0.4, 12000, rate);
+        const QString in = dir.filePath("in.wav");
+        QVERIFY(writeWav(in, tone, 2, rate));
+
+        for (const char *ext : {"aiff", "caf", "w64", "ogg", "mp3"}) {
+            const QString out = dir.filePath(QString("out.%1").arg(ext));
+            const render::Report report = render::file(in, out, chain(eq::flat()));
+            QVERIFY2(report.ok, qPrintable(QString(ext) + ": " + report.error));
+            QCOMPARE(report.format, QString(ext));
+            QCOMPARE(report.sampleRate, rate);
+            QCOMPARE(report.channels, 2);
+            QVERIFY(report.frames == 12000);
+            const Wav back = readWav(out);
+            QVERIFY2(back.ok, ext);
+            QCOMPARE(back.rate, rate);
+            QCOMPARE(back.channels, 2);
+            QVERIFY2(peakOf(back.samples, 0) > 0.1, ext);
+        }
     }
 };
 

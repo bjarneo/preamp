@@ -4,6 +4,7 @@
         <file alias="BypassButton.qml">qml/BypassButton.qml</file>
         <file alias="ChainView.qml">qml/ChainView.qml</file>
         <file alias="CommandBar.qml">qml/CommandBar.qml</file>
+        <file alias="ExportDialog.qml">qml/ExportDialog.qml</file>
         <file alias="Footer.qml">qml/Footer.qml</file>
         <file alias="Format.js">qml/Format.js</file>
         <file alias="Glyph.qml">qml/Glyph.qml</file>

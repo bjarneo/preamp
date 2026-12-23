@@ -30,6 +30,12 @@ Rectangle {
                     run: {cmd: "pin"}}
         if (t === "unpin")
             return {t: qsTr("unpin %1").arg(root.app.outputLabel), s: qsTr("command"), run: {cmd: "unpin"}}
+        if (t === "export" || t.startsWith("export ")) {
+            const m = t.match(/^export\s+(\S+)\s+(\S+)$/)
+            if (m)
+                return {t: qsTr("export a file"), s: qsTr("command"), openExport: false, runExport: m[1], runTo: m[2]}
+            return {t: qsTr("export a file"), s: qsTr("command"), openExport: true, runExport: "", runTo: ""}
+        }
         return null
     }
     readonly property var rows: {
@@ -46,7 +52,11 @@ Rectangle {
     function run(row) {
         if (!row || row.note)
             return
-        if (row.run)
+        if (row.openExport)
+            root.app.exporting = true
+        else if (row.runTo)
+            preamp.exportFile(row.runExport, row.runTo, true)
+        else if (row.run)
             preamp.send(row.run)
         else
             preamp.applySearchResult(row.result)
