@@ -107,6 +107,9 @@ signals:
     void defaultsChanged();
     void rateChanged(double rate);
     void disconnected();
+    // The session manager went away with every device, or came back.
+    void sessionLost();
+    void sessionBack();
 
 private:
     struct Bound;
@@ -116,6 +119,8 @@ private:
     void scheduleChanged();
     void onGlobal(uint32_t id, const char *type, const struct spa_dict *props);
     void onGlobalRemove(uint32_t id);
+    void dropMetadata();
+    void sendOutputTarget();
     void onMetadata(uint32_t subject, const char *key, const char *type, const char *value);
     void onCaptureFormat(const struct spa_pod *param);
     void processAudio();
@@ -131,6 +136,7 @@ private:
     pw_stream *m_playback = nullptr;
     pw_metadata *m_metadata = nullptr;
     pw_proxy *m_metadataProxy = nullptr;
+    uint32_t m_metadataId = 0;
     std::unique_ptr<QSocketNotifier> m_notifier;
 
     struct Hooks;
@@ -142,7 +148,7 @@ private:
     QHash<uint32_t, Link> m_links;
     QHash<uint32_t, QString> m_targets;
     QString m_defaultSink, m_configuredSink;
-    QString m_initialTarget;
+    QString m_outputTarget;
     double m_rate = 0;
     QTimer m_changed;
     QHash<int, std::function<void()>> m_syncs;
