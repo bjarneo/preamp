@@ -116,6 +116,20 @@ bool Daemon::start(QString *error) {
         rebuildChain();
         queueState();
     });
+    // A restart of the session manager takes every device away and brings them
+    // back one by one. Keep the output through it, rather than take that for
+    // unplugging and plugging in.
+    m_settleTimer.setSingleShot(true);
+    m_settleTimer.setInterval(5000);
+    connect(&m_settleTimer, &QTimer::timeout, this, &Daemon::settle);
+    connect(&m_engine, &PwEngine::sessionLost, this, [this] {
+        m_settling = true;
+        m_settleTimer.stop();
+    });
+    connect(&m_engine, &PwEngine::sessionBack, this, [this] {
+        if (m_settling)
+            m_settleTimer.start();
+    });
     connect(&m_engine, &PwEngine::disconnected, this, [] {
         qWarning("preamp: lost the connection to PipeWire");
         QCoreApplication::exit(1);
@@ -659,8 +673,14 @@ void Daemon::onDefaults() {
     QTimer::singleShot(400, this, [this, configured] { reclaimStreams(configured); });
 }
 
+// The devices are back: whatever is still missing really is gone.
+void Daemon::settle() {
+    m_settling = false;
+    onGraph();
+}
+
 void Daemon::onGraph() {
-    if (!m_routed || m_stopping) {
+    if (!m_routed || m_stopping || m_settling) {
         queueState();
         return;
     }

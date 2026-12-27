@@ -435,8 +435,8 @@ bool PwEngine::start(QString *error) {
         "resample.prefill", "true",
         "state.restore-props", "false",
         nullptr);
-    if (!m_initialTarget.isEmpty())
-        pw_properties_set(out, PW_KEY_TARGET_OBJECT, m_initialTarget.toUtf8().constData());
+    if (!m_outputTarget.isEmpty())
+        pw_properties_set(out, PW_KEY_TARGET_OBJECT, m_outputTarget.toUtf8().constData());
     m_playback = pw_stream_new(m_core, "preamp output", out);
 
     pw_stream_add_listener(m_capture, &m_hooks->capture, &CaptureEvents, this);
@@ -499,12 +499,7 @@ void PwEngine::teardown() {
     for (Bound *b : bound)
         pw_proxy_destroy(b->proxy);
     m_bound.clear();
-    if (m_metadataProxy) {
-        spa_hook_remove(&m_hooks->metadata);
-        pw_proxy_destroy(m_metadataProxy);
-        m_metadataProxy = nullptr;
-        m_metadata = nullptr;
-    }
+    dropMetadata();
     if (m_registry) {
         spa_hook_remove(&m_hooks->registry);
         pw_proxy_destroy(reinterpret_cast<pw_proxy *>(m_registry));
@@ -594,12 +589,38 @@ void PwEngine::onGlobal(uint32_t id, const char *type, const spa_dict *props) {
         if (prop(props, PW_KEY_METADATA_NAME) != "default" || m_metadataProxy)
             return;
         m_metadataProxy = static_cast<pw_proxy *>(pw_registry_bind(m_registry, id, type, PW_VERSION_METADATA, 0));
+        if (!m_metadataProxy)
+            return;
+        m_metadataId = id;
         m_metadata = reinterpret_cast<pw_metadata *>(m_metadataProxy);
         pw_metadata_add_listener(m_metadata, &m_hooks->metadata, &MetadataEvents, this);
+        // A new session manager knows nothing of the output picked before.
+        sendOutputTarget();
+        emit sessionBack();
     }
 }
 
+// The session manager owns the metadata, so a restart of it takes the object
+// away and brings a new one. Requests sent to the old one are lost.
+void PwEngine::dropMetadata() {
+    if (!m_metadataProxy)
+        return;
+    spa_hook_remove(&m_hooks->metadata);
+    pw_proxy_destroy(m_metadataProxy);
+    m_metadataProxy = nullptr;
+    m_metadata = nullptr;
+    m_metadataId = 0;
+    m_targets.clear();
+    m_defaultSink.clear();
+    m_configuredSink.clear();
+}
+
 void PwEngine::onGlobalRemove(uint32_t id) {
+    if (m_metadataProxy && id == m_metadataId) {
+        dropMetadata();
+        emit sessionLost();
+        return;
+    }
     if (Bound *b = m_bound.value(id))
         pw_proxy_destroy(b->proxy);
     const bool known = m_nodes.remove(id) + m_devices.remove(id) + m_links.remove(id) > 0;
@@ -726,13 +747,16 @@ uint32_t PwEngine::linkedSinkOf(uint32_t streamId) const {
 }
 
 void PwEngine::setOutputTarget(const QString &sinkName) {
-    const uint32_t id = outputNodeId();
-    if (!m_playback || id == SPA_ID_INVALID || !m_metadata) {
-        m_initialTarget = sinkName;
-        return;
-    }
-    pw_metadata_set_property(m_metadata, id, "target.object", "Spa:String", sinkName.toUtf8().constData());
+    m_outputTarget = sinkName;
+    sendOutputTarget();
     iterate();
+}
+
+void PwEngine::sendOutputTarget() {
+    const uint32_t id = outputNodeId();
+    if (id == SPA_ID_INVALID || !m_metadata || m_outputTarget.isEmpty())
+        return;
+    pw_metadata_set_property(m_metadata, id, "target.object", "Spa:String", m_outputTarget.toUtf8().constData());
 }
 
 void PwEngine::setConfiguredDefaultSink(const QString &sinkName) {

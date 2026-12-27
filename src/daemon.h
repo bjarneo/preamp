@@ -93,6 +93,7 @@ private:
     // Graph.
     void routeFirstTime();
     void onGraph();
+    void settle();
     void onDefaults();
     QVector<Output> outputs() const;
     const Output *currentOutput(const QVector<Output> &list) const;
@@ -159,6 +160,9 @@ private:
     };
     std::optional<Snapshot> m_beforeRule;
     QSet<QString> m_knownSinks;
+    // While the session manager restarts, its devices are gone for a moment.
+    bool m_settling = false;
+    QTimer m_settleTimer;
     QString m_pinApplied;
 
     QTimer m_stateTimer, m_saveTimer, m_spectrumTimer, m_collectTimer, m_graphTimer;
