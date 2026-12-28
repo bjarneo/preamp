@@ -32,6 +32,7 @@ preamp band 1 --type lowshelf                  # peak, lowshelf or highshelf
 preamp tone --bass 3 --treble -1               # move groups of bands, as in the basic mode
 preamp channel L                               # edit L, R or L+R
 preamp bypass on                               # on or off, no argument switches it
+preamp bypass --match on                       # match loudness while bypassed, for A/B comparison
 preamp output "Laptop Speakers"                # by label or by node name, or use --next
 preamp volume 80                               # 0 to 150, above 100 is boost
 preamp balance -20                             # -100 to 100, below 0 is left
@@ -48,7 +49,7 @@ preamp rule add call Discord --preset Podcast  # or fullscreen, then rule set N 
 ## Notes
 
 - The preamp gain is automatic. It cuts the input so that the loudest point of the curve stays at 0 dB.
-- Bypass turns off the preamp gain and the ten bands. Effects, room, width and balance stay on.
+- Bypass turns off the preamp gain and the ten bands. Effects, room, width and balance stay on. Enable `preamp bypass --match on` to match loudness while bypassed.
 - `preamp` with no arguments opens the window. The user can press `?` there to see every key.
 - Do not edit `~/.config/preamp/config.json` while the service runs. The service writes the file again.
 - The socket protocol is in https://github.com/bjarneo/preamp/blob/main/docs/ipc.md.

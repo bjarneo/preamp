@@ -73,6 +73,7 @@ Places in a list count from 0 on the socket. The command line counts from 1.
 | `setChannel` | `channel`: `L+R`, `L` or `R` | |
 | `cycleChannel` | | |
 | `setBypass` | `on`, optional. Without it, the command switches the bypass. | `bypass` |
+| `setBypassMatch` | `on`, optional. Without it, the command switches loudness-matched bypass. | `bypassMatch` |
 
 The service keeps the values in range. A gain is -12 to 12 dB, a frequency is 20 to 20,000 Hz and Q is 0.3 to 10.
 
@@ -139,6 +140,7 @@ To download and apply an AutoEq profile, send `autoeq` with the `path` of a resu
 |---|---|
 | `preset`, `dirty` | The current preset, and `true` when you changed its curve |
 | `bypass` | `true` while the equalizer is off |
+| `bypassMatch` | `true` while bypass matches the loudness of the equalizer |
 | `link`, `channel` | `link` is `true` for L+R. Otherwise `channel` is `L` or `R`. |
 | `bands` | `L` and `R`: ten bands each, with `f`, `g`, `q` and `t` |
 | `preamp` | The automatic input gain in dB |

@@ -335,21 +335,54 @@ Item {
                 }
             }
 
-            Item {
+            Column {
                 width: parent.width
-                height: 20
+                spacing: 6
 
-                Txt {
-                    y: preampValue.baselineOffset - baselineOffset
-                    font.pixelSize: 11
-                    color: theme.mu
-                    text: qsTr("preamp · auto")
+                Item {
+                    width: parent.width
+                    height: 20
+
+                    Txt {
+                        y: preampValue.baselineOffset - baselineOffset
+                        font.pixelSize: 11
+                        color: theme.mu
+                        text: qsTr("preamp · auto")
+                    }
+                    Txt {
+                        id: preampValue
+                        anchors.right: parent.right
+                        font.pixelSize: 15
+                        text: root.app.preampText
+                    }
                 }
-                Txt {
-                    id: preampValue
-                    anchors.right: parent.right
-                    font.pixelSize: 15
-                    text: root.app.preampText
+                Item {
+                    id: bypassMatchRow
+                    width: parent.width
+                    height: 20
+                    readonly property bool on: root.st.bypassMatch === true
+
+                    Txt {
+                        x: 8
+                        y: 3
+                        font.pixelSize: 11
+                        color: bypassMatchRow.on ? theme.ac : theme.mu
+                        text: bypassMatchRow.on ? "■" : "□"
+                    }
+                    Txt {
+                        x: 8 + 7.2 + 10
+                        y: 3
+                        width: parent.width - x - 8
+                        elide: Text.ElideRight
+                        font.pixelSize: 11
+                        color: bypassMatchRow.on ? theme.fg : theme.mu
+                        text: qsTr("match bypass loudness")
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: preamp.send({cmd: "setBypassMatch"})
+                    }
                 }
             }
 

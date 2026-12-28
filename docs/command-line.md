@@ -46,6 +46,7 @@ preamp --json bands
 | Command | Action |
 |---|---|
 | `preamp bypass [on\|off]` | Turn off the equalizer, or turn it on. Without an argument, the command switches it. |
+| `preamp bypass --match [on\|off]` | Match perceived loudness while bypassed, for level-matched A/B comparison. Without `on` or `off`, switches it. |
 | `preamp band N [--freq HZ] [--gain DB] [--q Q] [--type TYPE]` | Change band `N`, from 1 to 10 |
 | `preamp tone [--bass DB] [--mid DB] [--treble DB]` | Show or change bass, mid and treble, as in the basic mode |
 | `preamp channel [L+R\|L\|R\|--next]` | Show or select the channel that you edit |
